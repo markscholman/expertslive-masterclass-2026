@@ -268,7 +268,7 @@ Write-Host @"
     # 1) Token rate-limit (repeat until the token budget is exhausted)
     python "$ScriptDir/apply-policy.py" "$Rg" "$ApimName" "$PolicyDir/token-rate-limit.xml"
 
-    # 2) Semantic cache (reword a prompt -> instant, ~0 tokens) — PREREQ: external Redis + embeddings backend (see README)
+    # 2) Semantic cache (compare completion IDs for a prompt and a paraphrase) — PREREQ: external Redis + embeddings backend (see README)
     python "$ScriptDir/apply-policy.py" "$Rg" "$ApimName" "$PolicyDir/semantic-cache.xml"
 
     # 3) Weighted load-balance across both backends (watch the split move)

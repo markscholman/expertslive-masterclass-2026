@@ -370,8 +370,8 @@ cat <<EOF
     # 1) Token rate-limit (repeat calls until the token budget is exhausted)
     python3 "${SCRIPT_DIR}/apply-policy.py" "${RG}" "${APIM_NAME}" "${POLICY_DIR}/token-rate-limit.xml"
 
-    # 2) Semantic cache (reword a prompt -> instant, ~0 tokens)
-    #    PREREQ: external Redis Enterprise cache + an embeddings backend. See README.
+    # 2) Semantic cache (compare completion IDs for a prompt and a paraphrase)
+    #    PREREQ: external Redis vector cache + an embeddings backend. See README.
     python3 "${SCRIPT_DIR}/apply-policy.py" "${RG}" "${APIM_NAME}" "${POLICY_DIR}/semantic-cache.xml"
 
     # 3) Weighted load-balance across both backends (watch the split move)

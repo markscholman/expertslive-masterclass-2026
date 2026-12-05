@@ -23,9 +23,7 @@ the model into a **governed product**, and you'll prove four controls one at a t
 - **Token rate-limiting.** `azure-openai-token-limit` meters the *actual* tokens the model
   reports and caps them per consumer. Request-count rate limiting can't do this — one fat
   prompt outspends a hundred small ones, and tokens are what you actually pay for.
-- **Semantic caching.** Most "new" prompts are reworded old ones.
-  `azure-openai-semantic-cache-lookup`/`-store` answers a paraphrased repeat from cache for
-  without another chat completion; the comparison still uses embeddings — a *semantic* hit, not an exact string match.
+- **Semantic caching.** `azure-openai-semantic-cache-lookup`/`-store` can serve a paraphrase from cache. Each lookup uses embeddings. A hit skips chat generation.
 - **Weighted load-balancing.** One deployment has finite tokens-per-minute (TPM). A backend
   **pool** spreads traffic across two OpenAI accounts in two regions (weighted 50/50), and
   the emitted token metric (dimensioned by `Backend ID`) lets you watch the split.
@@ -88,9 +86,9 @@ pennies). Approximate pay-as-you-go while the module is up:
 | Azure OpenAI (PAYG) | 2 | per-token only; demo = pennies |
 | Private Endpoints | 2 | ~$0.01 / hr each + data |
 | Private DNS zone, VNet, peering | — | negligible |
-| (optional) Redis Enterprise for semantic cache | 1 | **not cheap** — only spin up for the cache demo, tear down after |
+| (optional) Azure Managed Redis for semantic cache | 1 | **not cheap** — only spin up for the cache demo, tear down after |
 
-The whole module is **well under a dollar/hr** — *unless* you add **Redis Enterprise** for the
+The whole module is **well under a dollar/hr** — *unless* you add **Azure Managed Redis** for the
 semantic-cache demo. That is the one meaningful add: bring it up only for that segment and
 delete it after.
 
@@ -218,20 +216,39 @@ consumer — something request-count limiting can't do.
 
 ### 2) Semantic cache
 
+The optional template adds a separately billed Azure Managed Redis instance with RediSearch and a
+`text-embedding-3-small` deployment on the primary OpenAI account. Run it in the dedicated APIM lab
+group after the base deployment completes. The Developer gateway reaches Redis over TLS with an
+access key. ARM supplies the key directly to APIM. The gateway uses its managed identity for embeddings.
+
+From the `apim` directory, set `RG` and `APIM_NAME` to your rehearsal group and gateway name.
+
 ```sh
-python3 apply-policy.py <resource-group> <apim> policies/semantic-cache.xml
+az deployment group create -g "$RG" --name semantic-cache --template-file semantic-cache.bicep -o none
+python3 apply-policy.py "$RG" "$APIM_NAME" policies/semantic-cache.xml
 ```
 
-**Do this:** ask a question, then ask the **same question reworded**.
-**Observe:** the second response returns near-instantly and the token meter barely moves — a
-cache hit on *semantic* similarity, not an exact string match. At scale that's a real bill
-reduction.
+Redis defaults to the resource group region. If Azure reports `CacheCapacityUnavailable`, pass
+`--parameters location=westeurope` or another supported Redis region to the deployment command.
+The template uses the base deployment's default resource names. Pass `apimName` and `primaryName`
+as additional parameters if you customized them.
 
-> **PREREQ (VERIFY-IN-TEST):** semantic cache needs an **external Redis Enterprise** cache
-> (vector index) wired to APIM **and** an embeddings backend
-> (`embeddings-backend-id="openai-embeddings"`). The deploy leaves these **OFF** — add them
-> first (see the policy file's header) before applying this policy. This
-> is also the one cost add (see the cost table).
+Use the smoke-test request above with the same subscription and chat deployment for each call.
+Send “In one sentence, what does DHCP stand for?” and record the completion `id`. Wait a few
+seconds for the response to be stored, then try “In one sentence, what is DHCP short for?”
+within the 120-second cache lifetime. A hit returns the original completion ID. A question about
+a different subject should return a new ID. Repeat the original question after expiry to see a
+new completion. APIM request tracing also shows whether the gateway forwarded a chat request.
+Latency depends on the network and embeddings service. Cached responses can include the original
+token usage.
+
+In rehearsal, the first DHCP question took 1,058 ms. “What is DHCP short for?” with
+the same one-sentence instruction took 350 ms, returned the same completion ID,
+and had no chat forwarding step in the trace. An exact repeat took 519 ms. The ocean
+question took 1,110 ms and produced a different ID. Reordering the DHCP question
+also produced a new ID at the default 0.05 threshold. Treat these as sample timings.
+
+The APIM cleanup script removes the optional Redis instance and embeddings deployment with the group.
 
 ### 3) Weighted load-balance
 
@@ -319,6 +336,7 @@ names. Provisioning or dependent network resources can extend the wait.
 | `deploy-apim.sh` / `deploy-apim.ps1` | Fires APIM **async first**, builds OpenAI/PE/DNS while it bakes, prints the private DNS check, optional VNet peering, waits for APIM, grants the managed identity, IP-allowlists APIM's outbound IPs on the OpenAI accounts, imports the OpenAI spec, creates a demo subscription key, prints the policy runbook. |
 | `cleanup-apim.sh` / `cleanup-apim.ps1` | Deletes the module's resource group, then purges the soft-deleted APIM + OpenAI (with the APIM non-deletable-window caveat). |
 | `policies/token-rate-limit.xml` | `azure-openai-token-limit` + `azure-openai-emit-token-metric`. |
+| `semantic-cache.bicep` | Optional Azure Managed Redis, RediSearch database, embeddings deployment and gateway bindings. |
 | `policies/semantic-cache.xml` | `azure-openai-semantic-cache-lookup` + `-store` (+ a guard rate-limit). |
 | `policies/load-balance.xml` | `set-backend-service` at the weighted pool + per-backend retry + token metric by Backend ID. |
 | `policies/circuit-breaker.xml` | Pool routing + clean 429/`Retry-After` handling; the breaker itself is armed on the backends in `main.bicep`. |
@@ -337,7 +355,7 @@ IPs and waits 60s for the ACL to propagate. If you redeployed APIM (new IPs) or 
 skipped, re-run the deploy or add APIM's `publicIpAddresses` to each account's `networkAcls`.
 
 **Q: I applied `semantic-cache.xml` but never get a cache hit.**
-**A:** That's expected without the prereqs — semantic cache needs an external Redis Enterprise
+**A:** That's expected without the prereqs — semantic cache needs an external Redis with vector search
 cache **and** an embeddings backend, both **OFF** by default. In the stock rehearsal the gateway accepted the policy and returned HTTP 200 without a configured cache. A successful completion alone does not demonstrate a cache hit. See the policy file header.
 
 **Q: `nslookup` returns a public IP, not 10.200.0.x.**
@@ -361,7 +379,7 @@ step starts once the group is gone.
 - **Pool backend type + per-backend `circuitBreaker`** accepted on the API version in
   `main.bicep`; if ARM rejects them, bump to a `*-preview` version or create the pool/breakers
   via `az apim` in the deploy script.
-- **Semantic cache** needs an external Redis Enterprise cache **and** an embeddings backend
+- **Semantic cache** needs an external Redis with vector search cache **and** an embeddings backend
   wired up — both OFF by default.
 - **OpenAI inference OpenAPI spec** version/URL is current (`OpenAiApiVersion`).
 
