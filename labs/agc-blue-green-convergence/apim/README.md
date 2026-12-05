@@ -221,6 +221,10 @@ The optional template adds a separately billed Azure Managed Redis instance with
 group after the base deployment completes. The Developer gateway reaches Redis over TLS with an
 access key. ARM supplies the key directly to APIM. The gateway uses its managed identity for embeddings.
 
+Check `az provider show -n Microsoft.Cache --query registrationState -o tsv`. If it reports
+`NotRegistered`, register it with `az provider register -n Microsoft.Cache --wait` using an
+account with subscription-level provider registration permission.
+
 From the `apim` directory, set `RG` and `APIM_NAME` to your rehearsal group and gateway name.
 
 ```sh
