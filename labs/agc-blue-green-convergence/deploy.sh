@@ -173,13 +173,6 @@ echo "Creating the Application Gateway for Containers resource (Managed mode)...
 export ALB_SUBNET_ID
 envsubst < "$SCRIPT_DIR/k8s/00-alb.yaml" | kubectl apply -f -
 
-echo "Waiting for the AGC to reach 'Programmed' (ARM provisioning, ~5-6 min)..."
-for i in $(seq 1 90); do
-  dep="$(kubectl get applicationloadbalancer alb-test -n alb-test-infra \
-        -o jsonpath='{.status.conditions[?(@.type=="Deployment")].status}' 2>/dev/null || true)"
-  if [[ "$dep" == "True" ]]; then echo "  AGC is Programmed."; break; fi
-  sleep 10
-done
 
 # ---- Deploy the blue/green app + Gateway + weighted HTTPRoute -------------
 echo "Deploying the blue/green app, Gateway and weighted HTTPRoute..."
@@ -191,15 +184,16 @@ kubectl apply -f "$SCRIPT_DIR/k8s/30-httproute.yaml"
 
 echo "Waiting for the Gateway listener to be Programmed and assigned an FQDN..."
 FQDN=""
-for i in $(seq 1 60); do
+for i in $(seq 1 90); do
   FQDN="$(kubectl get gateway gateway-01 -n test-infra -o jsonpath='{.status.addresses[0].value}' 2>/dev/null || true)"
   prog="$(kubectl get gateway gateway-01 -n test-infra -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}' 2>/dev/null || true)"
   if [[ -n "$FQDN" && "$prog" == "True" ]]; then break; fi
   sleep 10
 done
 
-if [[ -z "$FQDN" ]]; then
-  echo "WARNING: Gateway FQDN not assigned yet. Check: kubectl get gateway gateway-01 -n test-infra -o yaml" >&2
+if [[ -z "$FQDN" || "$prog" != True ]]; then
+  echo "Gateway did not become ready. Check: kubectl get gateway gateway-01 -n test-infra -o yaml" >&2
+  exit 1
 fi
 
 cat <<EOF
@@ -215,8 +209,7 @@ cat <<EOF
   2) In TERMINAL B, kill the active (BLUE) backend live:
        ${SCRIPT_DIR}/scripts/kill-active.sh
 
-     Watch Terminal A: BLUE freezes, GREEN takes over in <1s,
-     and the FAIL counter stays at 0. That's the whole point.
+     In Terminal A, record the first GREEN response and any increase in FAIL.
 
   Reset for another run:
        kubectl scale deploy/backend-v1 -n test-infra --replicas=2

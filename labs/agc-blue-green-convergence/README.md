@@ -1,23 +1,14 @@
-# Lab 2A: Sub-second AKS blue/green failover with Application Gateway for Containers
+# Lab 2A: Measuring AKS blue/green failover with Application Gateway for Containers
 
-In this lab you'll deploy a real AKS cluster fronted by **Application Gateway for
-Containers (AGC)**, run a weighted blue/green app behind it, and then kill the
-active backend live while a traffic hammer is running. You'll watch traffic swing
-to the standby in **under a second with zero dropped requests** — and you'll
-understand *why* that's possible.
+Deploy a weighted blue/green application, send requests through its public gateway,
+then scale BLUE to zero. Measure which backend serves each response, elapsed time
+to the first GREEN response, and any HTTP errors.
 
 ## What you'll learn
 
-The old way to put Application Gateway in front of AKS was **AGIC** (the
-Application Gateway Ingress Controller) driving a classic Application Gateway v2.
-On a pod rollout or failure, AGIC reprogrammed the gateway in **30–60 seconds** —
-long enough to drop requests on every deploy.
-
-**Application Gateway for Containers (AGC)** changes the data path. Its managed
-data plane sends traffic **straight to pod IPs** — not to the Kubernetes Service
-ClusterIP — and it reprograms on endpoint changes in **under a second**. The
-result is failover with **zero dropped requests**: blue/green and canary become a
-weight on an `HTTPRoute`, not an outage.
+Application Gateway for Containers sends traffic directly to pod IPs. The ALB
+controller watches Kubernetes endpoints and updates the managed data plane as
+pods become ready or terminate. The request stream shows the client-visible effect.
 
 There's a second lesson baked into how this lab is built: in **Managed-by-ALB**
 mode the Azure gateway is **created from inside Kubernetes** by the ALB
@@ -28,7 +19,7 @@ than pure Bicep (more on that in [How it works under the hood](#how-it-works-und
 
 The lab uses a weighted `HTTPRoute`: the active service at `weight: 999` and a
 hot standby at `weight: 1`. With a request hammer running, you scale the active
-deployment to zero and watch AGC reconverge instantly.
+deployment to zero and measure the transition to GREEN.
 
 ## Architecture / topology
 
@@ -282,20 +273,14 @@ occasional request warms **GREEN** (`backend-v2`, the standby).
 scripts/kill-active.sh
 ```
 
-This scales `backend-v1` (BLUE) to zero replicas, ripping every BLUE endpoint out
-from under AGC. Flip back to Terminal A and watch:
+Record the last BLUE, first GREEN and the change in the FAIL counter. In the
+North Europe rehearsal, 35 baseline requests returned BLUE. During the 45 seconds
+after the scale command returned, four requests returned BLUE and 232 returned
+GREEN. The first GREEN arrived at 0.73 seconds and all 236 requests succeeded.
+This measures one client's sample; GREEN already had a weight of 1 before the
+scale change. Check the subsequent responses to see whether traffic stayed GREEN.
 
-```
- total=1190  OK=1190  FAIL=0   | BLUE=903   GREEN=287  | last=GREEN
-```
-
-**The result.** The instant BLUE's pods disappear, the **BLUE counter freezes**,
-**GREEN takes off**, and **FAIL never leaves 0**. AGC noticed the endpoints vanish
-and reprogrammed its data plane in well under a second — no dropped requests, no
-502s, no rollout window. That's the whole point of the lab.
-
-Press `Ctrl-C` in Terminal A to stop the hammer and print a final tally (the
-`FAIL` line is the number that should still read 0).
+Press Ctrl-C in Terminal A to print the final tally.
 
 **Reset and run it again** as many times as you like:
 
@@ -374,10 +359,8 @@ The Kubernetes objects applied are:
 | `k8s/20-gateway.yaml` | `Gateway` bound to the AGC via the `azure-alb-external` GatewayClass. |
 | `k8s/30-httproute.yaml` | Weighted `HTTPRoute` — `backend-v1` w=999, `backend-v2` w=1. |
 
-The key data-path fact: AGC load-balances across **pod IPs** directly. When you
-scale BLUE to zero, the controller sees the endpoints vanish and reprograms the
-managed AGC data plane sub-second — that reconvergence, not any kube-proxy/Service
-failover, is what you're watching in the hammer.
+Use `kubectl get endpointslice -n test-infra` alongside the request stream to compare
+Kubernetes endpoint changes with what clients observe at the gateway.
 
 ## Troubleshooting / FAQ
 

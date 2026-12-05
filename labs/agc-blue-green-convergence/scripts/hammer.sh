@@ -10,8 +10,7 @@
 #
 #  Each request uses a short timeout, so a real outage would immediately show up
 #  as FAIL. While this runs, kill the BLUE backend in another terminal
-#  (scripts/kill-active.sh). AGC reconverges to GREEN in under a second:
-#  BLUE freezes, GREEN climbs, and FAIL never moves off 0.
+#  (scripts/kill-active.sh). Record the transition to GREEN and any HTTP errors.
 #
 #  Usage:
 #    ./hammer.sh <AGC_FQDN | http://AGC_FQDN>
@@ -39,7 +38,7 @@ summary() {
   echo " Final tally after $(( $(date +%s) - start_epoch ))s"
   echo "   total requests : $total"
   echo "   OK   (2xx/3xx) : $ok"
-  echo "   FAIL (5xx/err) : $fail        <-- the number that should stay 0"
+  echo "   FAIL (other/error) : $fail"
   echo "   served by BLUE : $blue"
   echo "   served by GREEN: $green"
   echo "------------------------------------------------------------"

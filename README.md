@@ -17,13 +17,12 @@ Measure RTT to Australian and German Blob accounts while varying private endpoin
 both endpoints in another), and Parts B/C add a hub + Azure Firewall to show how
 user-defined routes and application rules actually behave.
 
-### Lab 2A — Sub-second blue/green with Application Gateway for Containers
+### Lab 2A — Measuring blue/green failover with Application Gateway for Containers
 
 [`labs/agc-blue-green-convergence/`](labs/agc-blue-green-convergence/)
 
 Stand up AKS + the ALB controller + a weighted blue/green app, then kill the
-active backend live: traffic swings to the standby in **under a second, with
-zero dropped requests**. The `apim/` sub-module continues into an **APIM AI
+active backend while measuring time to the first GREEN response and counting HTTP failures. The `apim/` sub-module continues into an **APIM AI
 gateway** in front of Azure OpenAI — token-rate-limiting, semantic caching,
 weighted load-balancing across backends, and a circuit breaker.
 

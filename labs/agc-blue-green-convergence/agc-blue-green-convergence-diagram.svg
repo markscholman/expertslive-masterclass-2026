@@ -15,8 +15,8 @@
   </defs>
 
   <!-- Title -->
-  <text x="640" y="40" text-anchor="middle" font-size="29" font-weight="700" fill="#201F1E">AGC reconverges in under a second</text>
-  <text x="640" y="71" text-anchor="middle" font-size="16" fill="#605E5C">Kill the active backend live — traffic swings to the standby with zero dropped requests</text>
+  <text x="640" y="40" text-anchor="middle" font-size="29" font-weight="700" fill="#201F1E">Measuring AGC blue/green failover</text>
+  <text x="640" y="71" text-anchor="middle" font-size="16" fill="#605E5C">Scale BLUE to zero and observe the response stream through the gateway</text>
 
   <!-- ============== DATA PLANE BAND ============== -->
   <rect x="40" y="95" width="1200" height="315" rx="14" fill="#EAF3FB" stroke="#0078D4" stroke-width="2"/>
@@ -60,7 +60,7 @@
   <rect x="730" y="288" width="280" height="86" rx="8" fill="#DFF6DD" stroke="#107C10" stroke-width="2"/>
   <text x="750" y="316" font-size="15" font-weight="700" fill="#0B5A0B">backend-v2</text>
   <text x="750" y="338" font-size="12.5" fill="#605E5C">GREEN · weight 1 (standby)</text>
-  <text x="750" y="358" font-size="12.5" font-weight="700" fill="#107C10">takes 100% in &lt; 1 s</text>
+  <text x="750" y="358" font-size="12.5" font-weight="700" fill="#107C10">observe time to GREEN</text>
 
   <!-- request arrows -->
   <path d="M 224 256 L 246 256" fill="none" stroke="#0078D4" stroke-width="2.5" marker-end="url(#arrBlue)"/>
@@ -78,7 +78,7 @@
   <!-- live tally chip -->
   <rect x="66" y="330" width="334" height="58" rx="9" fill="#201F1E"/>
   <text x="82" y="356" font-size="13" font-family="Consolas, monospace" fill="#9BD89B">OK ↑  BLUE froze  GREEN ↑</text>
-  <text x="82" y="378" font-size="14" font-weight="700" font-family="Consolas, monospace" fill="#FFFFFF">FAIL = 0   ← the number that never moves</text>
+  <text x="82" y="378" font-size="14" font-weight="700" font-family="Consolas, monospace" fill="#FFFFFF">FAIL = count of HTTP errors and timeouts</text>
 
   <!-- ============== CONTROL PLANE BAND ============== -->
   <rect x="40" y="430" width="1200" height="205" rx="14" fill="#F3FAF3" stroke="#107C10" stroke-width="2"/>
@@ -116,6 +116,6 @@
   <text x="1000" y="455" font-size="11.5" font-style="italic" fill="#605E5C">programs weights</text>
 
   <!-- ============== Bottom punchline ============== -->
-  <text x="640" y="668" text-anchor="middle" font-size="15.5" font-weight="700" fill="#A4262C">AGIC + App Gateway v2 reprogrammed in 30–60 s and dropped requests on every rollout. AGC talks to pod IPs and reconverges sub-second.</text>
-  <text x="640" y="694" text-anchor="middle" font-size="13.5" fill="#605E5C">Blue/green and canary become a weight on an HTTPRoute — not an outage window.</text>
+  <text x="640" y="668" text-anchor="middle" font-size="15.5" font-weight="700" fill="#A4262C">AGC routes to pod IPs. Compare endpoint changes with the HTTP responses your client receives.</text>
+  <text x="640" y="694" text-anchor="middle" font-size="13.5" fill="#605E5C">Record the time, serving backend and failures during the transition.</text>
 </svg>
