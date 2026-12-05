@@ -17,19 +17,18 @@
 //      "primary" and "secondary", each with a gpt-4o-mini deployment. Two accounts
 //      (rather than two deployments in one account) gives the load-balance +
 //      circuit-breaker demo two genuinely independent backends you can fail one of.
-//    - A small APIM VNet (10.226.0.0/24) with two subnets:
+//    - A small APIM VNet (10.200.0.0/24) with two subnets:
 //        * snet-pe   — holds the Private Endpoints to both OpenAI accounts
 //        * snet-apim — reserved for an OPTIONAL APIM VNet integration / future PE
 //      Developer-SKU APIM here is NOT VNet-injected (kept on its public control
-//      plane to stay simple + fast); it reaches OpenAI *outbound* via the PEs +
-//      private DNS. The VNet is peerable to the AKS-managed VNet — deploy-apim.sh
-//      does the peering as an optional step. See README "Networking choice".
+//      plane); its outbound IPs are allowed on the public OpenAI endpoints.
+//      VNet clients can use the PEs after establishing routing and a DNS link.
 //    - Two Private Endpoints (one per OpenAI account) in snet-pe.
 //    - The privatelink.openai.azure.com private DNS zone + a VNet link, so
 //      *.openai.azure.com resolves to the PE private IPs from inside the VNet.
 //    - APIM backends:
 //        * one backend per OpenAI account (each pointing at its account's
-//          *.openai.azure.com base URL, which resolves privately via the PE)
+//          *.openai.azure.com base URL)
 //        * a load-balanced POOL backend over the two, for the load-balance demo,
 //          with a circuit breaker that trips on 429.
 //    - An APIM API ("azure-openai") imported against the OpenAI data-plane path
@@ -86,14 +85,14 @@ param modelVersion string = '2024-11-20'
 @minValue(1)
 param modelCapacity int = 8
 
-@description('Address space for the small APIM VNet. Default avoids the AKS-managed VNet (10.224.0.0/12) — but it is INSIDE 10.224.0.0/12, so peering still works while staying clear of the node + ALB subnets. VERIFY-IN-TEST: confirm no overlap with the AKS VNet ranges actually in use.')
-param vnetAddressPrefix string = '10.226.0.0/24'
+@description('Use a range disjoint from the AKS VNet and all networks you intend to peer.')
+param vnetAddressPrefix string = '10.200.0.0/24'
 
 @description('Subnet for the OpenAI Private Endpoints.')
-param peSubnetPrefix string = '10.226.0.0/26'
+param peSubnetPrefix string = '10.200.0.0/26'
 
 @description('Subnet reserved for optional APIM VNet integration / future PEs.')
-param apimSubnetPrefix string = '10.226.0.64/26'
+param apimSubnetPrefix string = '10.200.0.64/26'
 
 // ---- Names for child resources (kept as vars so deploy-apim.sh can predict them)
 var privateDnsZoneName = 'privatelink.openai.azure.com'
@@ -147,8 +146,7 @@ resource peSubnet 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' existin
 // ============================================================================
 //  PRIVATE DNS — privatelink.openai.azure.com + VNet link
 //  Pattern 1 (KB 06): the regional FQDN <acct>.openai.azure.com CNAMEs to the
-//  privatelink zone, which the PE registers an A record into. With public access
-//  Disabled, this zone is the ONLY way APIM resolves OpenAI to a private IP.
+//  private zone, where the endpoint registers an A record for linked VNet clients.
 // ============================================================================
 resource dnsZone 'Microsoft.Network/privateDnsZones@2020-06-01' = {
   name: privateDnsZoneName
@@ -168,7 +166,7 @@ resource dnsZoneLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020
 }
 
 // ============================================================================
-//  AZURE OPENAI — two accounts, public access DISABLED, each with a deployment
+//  AZURE OPENAI — two accounts with default-deny network ACLs, each with a deployment
 // ============================================================================
 // publicNetworkAccess is INTENTIONALLY 'Enabled' here even though the lab is
 // branded a "private AI gateway". Why: this APIM is Developer SKU + NOT

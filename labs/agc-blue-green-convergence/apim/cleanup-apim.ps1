@@ -45,10 +45,8 @@ foreach ($row in $rows) {
 }
 
 Write-Host "Deleting resource group '$Rg'..."
-Write-Host "NOTE: if APIM was created < ~45 min ago, this delete will block on it until the lock lifts."
-& az group delete -n $Rg --yes --no-wait
-if ($LASTEXITCODE -ne 0) { throw "az group delete failed (exit $LASTEXITCODE)" }
-Write-Host "Delete started (running in the background). APIM, both OpenAI accounts, PEs, DNS and the VNet all go with it."
+& az group delete -n $Rg --yes
+if ($LASTEXITCODE -ne 0) { throw "Resource group deletion failed" }
 
 function Remove-DeletedApim { param([string]$Name,[string]$Loc)
   for ($a=1; $a -le 6; $a++) {
@@ -56,7 +54,7 @@ function Remove-DeletedApim { param([string]$Name,[string]$Loc)
     if ($LASTEXITCODE -eq 0) { Write-Host "  purged APIM '$Name'"; return }
     Start-Sleep 15
   }
-  Write-Warning "could not purge APIM '$Name' after retries — purge manually later."
+  throw "Could not purge APIM '$Name' after retries — purge manually later."
 }
 function Remove-DeletedOpenAi { param([string]$Name,[string]$Loc)
   for ($a=1; $a -le 6; $a++) {
@@ -64,7 +62,7 @@ function Remove-DeletedOpenAi { param([string]$Name,[string]$Loc)
     if ($LASTEXITCODE -eq 0) { Write-Host "  purged OpenAI '$Name'"; return }
     Start-Sleep 15
   }
-  Write-Warning "could not purge OpenAI '$Name' after retries — purge manually later."
+  throw "Could not purge OpenAI '$Name' after retries — purge manually later."
 }
 
 if ($ApimName -and $ApimLoc) {

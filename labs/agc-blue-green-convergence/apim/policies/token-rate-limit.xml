@@ -31,7 +31,7 @@
   <inbound>
     <base />
     <!-- BASE WIRING (required) — every demo policy must include these two
-         elements, because `az apim api policy create` REPLACES the API-level
+         elements, because `apply-policy.py` REPLACES the API-level
          policy (not layered). Without them, the API has no auth + no backend
          and every request returns HTTP 500. -->
     <set-backend-service backend-id="openai-pool" />

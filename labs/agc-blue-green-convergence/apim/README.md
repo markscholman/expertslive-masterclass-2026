@@ -1,12 +1,8 @@
 # APIM as an AI gateway (Track A — continues the AGC lab)
 
-In this module you'll put **Azure API Management in front of Azure OpenAI, privately**,
-and apply the four GenAI-gateway controls that turn a raw model endpoint into a governed,
-resilient AI platform: **token rate-limiting, semantic caching, weighted load-balancing,
-and a circuit breaker**. It's the second half of Track A: you've already seen
-Application Gateway for Containers reconverge sub-second on AKS with zero dropped requests,
-and you'll now see the same resilience idea applied to the AI egress. Deploy it yourself,
-fire real requests at it, and watch each policy change the behaviour.
+Use Azure API Management to send chat requests to two regional Azure OpenAI deployments.
+Verify private endpoint DNS from a VNet client, then exercise the gateway's token limit,
+backend pool and circuit breakers. Semantic caching has additional prerequisites.
 
 ---
 
@@ -14,13 +10,11 @@ fire real requests at it, and watch each policy change the behaviour.
 
 This module teaches two foundational AI-networking patterns.
 
-**Pattern 1 — reach Azure OpenAI only over a Private Endpoint.** The OpenAI accounts have
-`publicNetworkAccess = Disabled`. The only way to reach them is a **Private Endpoint (PE)**,
-and the only reason their hostnames resolve at all is the `privatelink.openai.azure.com`
-private DNS zone linked to the VNet. The first thing you'll verify is that
-`<account>.openai.azure.com` resolves to a **private** IP — the same private-DNS lesson from
-the Private Link lab, now applied to AI. The gateway-to-model leg never touches the public
-internet.
+**Pattern 1 — private endpoints for VNet clients.** Each OpenAI account has a
+private endpoint in the lab VNet. A client using the linked private DNS zone
+resolves the account hostname to that endpoint. The public endpoint is enabled
+with a default-deny network ACL. The deploy script allows the Developer gateway's
+outbound IP addresses and grants its managed identity the OpenAI User role.
 
 **Pattern 2 — APIM as the AI gateway.** A bare OpenAI endpoint gives you no spend control,
 no cross-region resilience, and a single key every client holds. Putting APIM in front turns
@@ -31,13 +25,12 @@ the model into a **governed product**, and you'll prove four controls one at a t
   prompt outspends a hundred small ones, and tokens are what you actually pay for.
 - **Semantic caching.** Most "new" prompts are reworded old ones.
   `azure-openai-semantic-cache-lookup`/`-store` answers a paraphrased repeat from cache for
-  ~0 tokens and single-digit-millisecond latency — a *semantic* hit, not an exact string match.
+  without another chat completion; the comparison still uses embeddings — a *semantic* hit, not an exact string match.
 - **Weighted load-balancing.** One deployment has finite tokens-per-minute (TPM). A backend
   **pool** spreads traffic across two OpenAI accounts in two regions (weighted 50/50), and
   the emitted token metric (dimensioned by `Backend ID`) lets you watch the split.
 - **Circuit breaker.** 429s happen. A per-backend circuit breaker trips a throttled account
-  out of rotation for a cooldown and serves 100% from the healthy one — no client-visible
-  failures. It's the AI-gateway echo of the AGC zero-drop reveal.
+  out of rotation for a cooldown. Record any client-visible failures before and during the trip.
 
 ---
 
@@ -46,9 +39,9 @@ the model into a **governed product**, and you'll prove four controls one at a t
 ```
    Resource group: rg-apim-ai-gw-lab
 
-   ┌──────────────────────────── vnet-apim-ai (10.226.0.0/24) ───────────────────────────┐
+   ┌──────────────────────────── vnet-apim-ai (10.200.0.0/24) ───────────────────────────┐
    │                                                                                       │
-   │   snet-pe (10.226.0.0/26)                       snet-apim (10.226.0.64/26)            │
+   │   snet-pe (10.200.0.0/26)                       snet-apim (10.200.0.64/26)            │
    │   ┌───────────────────────────────┐             (reserved: optional APIM VNet         │
    │   │ PE -> OpenAI primary  (region A)│              integration / future PEs)           │
    │   │ PE -> OpenAI secondary(region B)│                                                  │
@@ -63,24 +56,9 @@ the model into a **governed product**, and you'll prove four controls one at a t
         │  caller (curl / inference pod) with subscription key
 ```
 
-APIM resolves `*.openai.azure.com` through the linked private zone to the PE IPs, so the
-gateway-to-model leg stays private. See the parent lab's
-`agc-blue-green-convergence-diagram.svg` for the AKS+AGC half of Track A.
-
-### Networking choice (and what to VERIFY-IN-TEST)
-
-The Developer-SKU APIM here is **not VNet-injected** — it stays on its public control plane
-(simplest, fastest) and reaches OpenAI **outbound** via the PEs + private DNS. A small
-dedicated VNet holds the PEs; it is peerable to the AKS-managed VNet (`PeerAksVnet 1` /
-`PEER_AKS_VNET=1`) for the optional inference-pod stretch goal.
-
-> **VERIFY-IN-TEST — the one thing to confirm live:** that APIM's *outbound* name resolution
-> returns the PE private IP for `*.openai.azure.com`. It should, because the private zone is
-> linked in-tenant. If APIM instead resolves to a public IP (and is then blocked by
-> `publicNetworkAccess = Disabled`), switch APIM to VNet integration on `snet-apim`. This is
-> called out in `main.bicep` on the backend resources.
-
----
+The stock Developer gateway reaches the public OpenAI endpoints from its allowed IPs.
+For the separate private DNS exercise, run the lookup from a host in the linked VNet.
+An AKS pod can use the private endpoints after both VNet peerings and the AKS DNS zone link exist.
 
 ## Prerequisites
 
@@ -89,10 +67,13 @@ dedicated VNet holds the PEs; it is peerable to the AKS-managed VNet (`PeerAksVn
 - **Azure CLI (`az`) logged in** (`az login`), with rights to create APIM, Cognitive Services
   accounts, Private Endpoints, and **role assignments** (Owner or User Access Administrator —
   the deploy grants the APIM managed identity *Cognitive Services OpenAI User* on both accounts).
-- **Model capacity in BOTH chosen regions.** VERIFY-IN-TEST: model + version availability is
-  region-specific — confirm your `ModelName` / `ModelVersion` (e.g. `gpt-4o-mini`) exists in
-  **both** `OpenAiPrimaryLocation` and `OpenAiSecondaryLocation` before you run.
-- **PowerShell 7** if you're on Windows (the `.ps1` scripts require it).
+- **Regional Standard quota for both deployments.** In each model region check the model
+  name, version and SKU, then compare unused quota with the template's requested capacity.
+  For example, run `az cognitiveservices usage list -l swedencentral --query "[?name.value=='OpenAI.Standard.gpt-4o'].[currentValue,limit]" -o table`
+  and repeat for East US 2. A model may be listed with zero regional Standard quota. Use
+  `MODEL_NAME` and `MODEL_VERSION` (or the corresponding PowerShell parameters) to select
+  a chat model available in both regions.
+- **Python 3** for the policy helper, and **PowerShell 7** if you're on Windows (the `.ps1` scripts require it).
 
 ---
 
@@ -124,7 +105,7 @@ the end. **Start this at t=0**, right after you kick off the parent `../deploy.*
 is ready by the time you've finished the AGC blue/green work.
 
 The script walks **7 steps** and **waits at Step 5** for APIM. Steps 1–4 (resource group,
-async Bicep launch, OpenAI + PE creation, the private-DNS check, optional peering) complete in
+async Bicep launch, OpenAI account discovery, private DNS instructions, optional peering) complete in
 a few minutes; Step 5 is the long poll for APIM; Steps 6–7 grant the managed identity,
 IP-allowlist APIM's outbound IPs on the OpenAI accounts, import the OpenAI OpenAPI spec, create
 a demo subscription key, and print the policy runbook.
@@ -185,7 +166,7 @@ sensible default:
 | `OPENAI_API_VERSION` | `-OpenAiApiVersion` | `2024-10-21` | OpenAI data-plane API version (spec import + smoke test) |
 
 When the deploy finishes it prints the **APIM name**, **gateway URL**, both **OpenAI account
-names**, the **model deployment name**, and a **demo subscription key** (`ai-gw-demo`), plus a
+names**, the **model deployment name**, and a command that loads the demo key into a shell variable, plus a
 ready-to-paste smoke-test `curl` and the four policy-apply commands.
 
 ---
@@ -200,11 +181,10 @@ manual command):
 
 ```bash
 nslookup <openai-primary-name>.openai.azure.com
-# Answer in 10.226.0.x — the Private Endpoint. NOT a public IP.
+# Answer in 10.200.0.x — the Private Endpoint. NOT a public IP.
 ```
 
-Then smoke-test the gateway with the printed `curl` (no policy applied yet) — you should get a
-completion back through APIM, over the private leg:
+Then smoke-test the gateway using the printed command. The baseline policy routes to the pool and authenticates with managed identity. Look for an HTTP 200 response with a completion:
 
 ```bash
 curl -s "<gateway-url>/openai/deployments/<model-deployment>/chat/completions?api-version=2024-10-21" \
@@ -217,15 +197,17 @@ curl -s "<gateway-url>/openai/deployments/<model-deployment>/chat/completions?ap
 > Azure OpenAI SDK uses `api-key` — add `api-key` as a subscription header in the Portal if you
 > want SDK code to work unchanged.
 
-Now apply the four policies **one at a time** and observe each. The `az apim api policy create`
-commands are identical regardless of which shell you deployed from, so they're shown as plain
-shell-agnostic blocks below. (Re-run the command after editing an XML file to push your changes.)
+From the APIM lab directory, use Python 3 to replace the API-level policy for each exercise.
+Substitute your group and gateway name. On Windows, use `python` or `py -3` for `python3`.
+
+In the North Europe rehearsal, the same chat request returned 200 with APIM's
+outbound IP allowlisted, 403 after its removal from both model accounts, and 200
+after restoration. Allow time for ACL and policy changes to reach the gateway.
 
 ### 1) Token rate-limit
 
 ```sh
-az apim api policy create -g rg-apim-ai-gw-lab --service-name <apim> \
-  --api-id azure-openai --xml-path policies/token-rate-limit.xml
+python3 apply-policy.py <resource-group> <apim> policies/token-rate-limit.xml
 ```
 
 **Do this:** fire several chat calls in a row.
@@ -237,8 +219,7 @@ consumer — something request-count limiting can't do.
 ### 2) Semantic cache
 
 ```sh
-az apim api policy create -g rg-apim-ai-gw-lab --service-name <apim> \
-  --api-id azure-openai --xml-path policies/semantic-cache.xml
+python3 apply-policy.py <resource-group> <apim> policies/semantic-cache.xml
 ```
 
 **Do this:** ask a question, then ask the **same question reworded**.
@@ -249,35 +230,52 @@ reduction.
 > **PREREQ (VERIFY-IN-TEST):** semantic cache needs an **external Redis Enterprise** cache
 > (vector index) wired to APIM **and** an embeddings backend
 > (`embeddings-backend-id="openai-embeddings"`). The deploy leaves these **OFF** — add them
-> first (see the policy file's header) or the lookup safely no-ops and you'll see no hit. This
+> first (see the policy file's header) before applying this policy. This
 > is also the one cost add (see the cost table).
 
 ### 3) Weighted load-balance
 
 ```sh
-az apim api policy create -g rg-apim-ai-gw-lab --service-name <apim> \
-  --api-id azure-openai --xml-path policies/load-balance.xml
+python3 apply-policy.py <resource-group> <apim> policies/load-balance.xml
 ```
 
 **Do this:** send a stream of calls.
 **Observe:** every call now goes at the **pool**; APIM weights 50/50 across the two regional
-accounts. The `azure-openai-emit-token-metric` dimension `Backend ID` lets you chart the split
-moving across both backends in Application Insights.
+accounts. Record the regional response header when present. An Application Insights chart additionally requires a linked logger and custom metrics.
 
 ### 4) Circuit breaker
 
 ```sh
-az apim api policy create -g rg-apim-ai-gw-lab --service-name <apim> \
-  --api-id azure-openai --xml-path policies/circuit-breaker.xml
+python3 apply-policy.py <resource-group> <apim> policies/circuit-breaker.xml
 ```
 
-**Do this:** **fail one backend.** The clean way is to drive its deployment past its TPM so it
-returns **429** (loop the hammer); the blunt way is to disable or delete its model deployment.
-**Observe:** the per-backend circuit breaker (armed in `main.bicep`) trips after a few 429s,
-takes that account out of rotation for the `tripDuration`, and the pool serves **100% from the
-survivor** — no client-visible failures. Same shape as the AGC reveal: there, AKS pods failed
-and AGC reconverged with zero dropped requests; here an OpenAI *region* throttles and APIM
-reroutes to the healthy region with zero client errors.
+First confirm both regions serve chat requests. For a controlled test, temporarily
+reduce the primary lab deployment's capacity, leaving the secondary at its original
+capacity. In a **temporary copy** of `circuit-breaker.xml`, replace the inbound
+`set-backend-service` element with the following selection and apply that copy:
+
+```xml
+<choose>
+  <when condition='@(context.Request.Headers.GetValueOrDefault("X-Lab-Load-Primary", "false") == "true")'>
+    <set-backend-service backend-id="openai-primary" />
+  </when>
+  <otherwise><set-backend-service backend-id="openai-pool" /></otherwise>
+</choose>
+```
+
+1. Call the gateway with `X-Lab-Load-Primary: true` and verify the primary region in
+   `x-ms-region`. Send a bounded burst to this path until the primary returns at least
+   three 429 responses in a minute. Short prompts may stay within quota.
+2. Immediately compare that path with ordinary calls to the pool. Record the status,
+   serving region and `Retry-After` on each response. The triggering requests can
+   reach the client. A direct call to an open backend can return 503.
+3. After the cooldown, sample the pool again. Restore the original deployment capacity
+   and reapply the unmodified policy to remove the test header path.
+
+In rehearsal, a 12-request primary burst produced seven completions and five 429s.
+Immediate direct probes returned 503, while the next ten pool calls all succeeded
+in East US 2. After cooldown the next six pool calls split three per region. Deleting a model deployment produces a different error and does not
+exercise this 429 rule.
 
 ---
 
@@ -308,9 +306,8 @@ $env:CONFIRM='1'; ./cleanup-apim.ps1
 ```
 </details>
 
-> **APIM Developer SKU is non-deletable for ~30–45 min after create.** If you just deployed,
-> the RG delete will block on the APIM resource until that window lifts. Plan the teardown — or
-> accept that the delete runs in the background (`--no-wait`) and clears once the lock expires.
+Cleanup waits for the resource group deletion before purging the captured service
+names. Provisioning or dependent network resources can extend the wait.
 
 ---
 
@@ -319,7 +316,7 @@ $env:CONFIRM='1'; ./cleanup-apim.ps1
 | File | Purpose |
 |---|---|
 | `main.bicep` | APIM (Developer SKU) + two Azure OpenAI accounts + two Private Endpoints + `privatelink.openai.azure.com` zone & link + APIM backends (two singles + a load-balanced pool with 429 circuit breakers) + the API shell. |
-| `deploy-apim.sh` / `deploy-apim.ps1` | Fires APIM **async first**, builds OpenAI/PE/DNS while it bakes, does the private-DNS check, optional VNet peering, waits for APIM, grants the managed identity, IP-allowlists APIM's outbound IPs on the OpenAI accounts, imports the OpenAI spec, creates a demo subscription key, prints the policy runbook. |
+| `deploy-apim.sh` / `deploy-apim.ps1` | Fires APIM **async first**, builds OpenAI/PE/DNS while it bakes, prints the private DNS check, optional VNet peering, waits for APIM, grants the managed identity, IP-allowlists APIM's outbound IPs on the OpenAI accounts, imports the OpenAI spec, creates a demo subscription key, prints the policy runbook. |
 | `cleanup-apim.sh` / `cleanup-apim.ps1` | Deletes the module's resource group, then purges the soft-deleted APIM + OpenAI (with the APIM non-deletable-window caveat). |
 | `policies/token-rate-limit.xml` | `azure-openai-token-limit` + `azure-openai-emit-token-metric`. |
 | `policies/semantic-cache.xml` | `azure-openai-semantic-cache-lookup` + `-store` (+ a guard rate-limit). |
@@ -332,8 +329,7 @@ $env:CONFIRM='1'; ./cleanup-apim.ps1
 
 **Q: My smoke-test `curl` returns 401.**
 **A:** You're missing the subscription key, or sending it on the wrong header. This API expects
-`Ocp-Apim-Subscription-Key: <demo-key>`. The deploy prints the key; if it printed
-`<create-in-portal>`, create one for the `ai-gw-demo` subscription in the Portal.
+`Ocp-Apim-Subscription-Key: <demo-key>`. Run the key-loading command printed by the deploy script for the `ai-gw-demo` subscription.
 
 **Q: The smoke test returns a 403 / connectivity error from APIM to OpenAI.**
 **A:** The OpenAI accounts default-deny public access; the deploy IP-allowlists APIM's outbound
@@ -342,29 +338,26 @@ skipped, re-run the deploy or add APIM's `publicIpAddresses` to each account's `
 
 **Q: I applied `semantic-cache.xml` but never get a cache hit.**
 **A:** That's expected without the prereqs — semantic cache needs an external Redis Enterprise
-cache **and** an embeddings backend, both **OFF** by default. The lookup safely no-ops until you
-wire them up. See the policy file header.
+cache **and** an embeddings backend, both **OFF** by default. In the stock rehearsal the gateway accepted the policy and returned HTTP 200 without a configured cache. A successful completion alone does not demonstrate a cache hit. See the policy file header.
 
-**Q: `nslookup` returns a public IP, not 10.226.0.x.**
+**Q: `nslookup` returns a public IP, not 10.200.0.x.**
 **A:** You're resolving from a host that can't see the linked private zone. Run it from the
-peered AKS cluster (deploy with peering on) or another host on the linked VNet. If APIM *itself*
-resolves to a public IP, switch APIM to VNet integration on `snet-apim`.
+peered AKS cluster (deploy with peering on) or another host on the linked VNet. The stock gateway uses the allowed public path.
 
 **Q: The deploy says it couldn't confirm both OpenAI accounts.**
 **A:** Usually capacity/region — confirm your model + version exists in both regions, then check
 `az deployment group show -g rg-apim-ai-gw-lab -n <name> --query properties.provisioningState`.
 
-**Q: The RG delete is hanging.**
-**A:** APIM Developer SKU is non-deletable for ~30–45 min after create. The delete runs in the
-background and clears once the lock lifts.
+**Q: Why is cleanup still running?**
+Check the resource group's activity log for in-progress or failed deletes. The purge
+step starts once the group is gone.
 
 ### VERIFY-IN-TEST checklist (carried from the code comments)
 
-- **APIM outbound DNS** resolves `*.openai.azure.com` to the PE private IP (else switch APIM to
-  VNet integration on `snet-apim`).
+- **VNet client DNS** resolves each account to its private endpoint. Check the gateway separately with an authenticated chat completion.
 - **Model + `ModelVersion`** available in BOTH chosen regions.
-- **APIM↔AKS VNet peering** ranges don't overlap (APIM VNet is `10.226.0.0/24`, inside the AKS
-  `10.224.0.0/12` space but clear of the node + ALB subnets).
+- **APIM↔AKS VNet peering** ranges don't overlap (APIM VNet is `10.200.0.0/24`, outside the default AKS
+  `10.224.0.0/12` space).
 - **Pool backend type + per-backend `circuitBreaker`** accepted on the API version in
   `main.bicep`; if ARM rejects them, bump to a `*-preview` version or create the pool/breakers
   via `az apim` in the deploy script.

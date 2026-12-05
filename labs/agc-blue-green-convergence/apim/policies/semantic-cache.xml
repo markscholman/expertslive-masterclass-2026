@@ -28,11 +28,10 @@
         (Azure Cache for Redis Enterprise w/ RediSearch). Developer SKU has a
         built-in cache for plain response-caching, but SEMANTIC cache requires the
         Redis Enterprise vector index. deploy-apim.sh leaves this OFF by default
-        and prints how to add it — do it before this demo or lookups no-op.
+        in the default deployment. Configure the external cache before the demo.
      2. EMBEDDINGS BACKEND: embeddings-backend-id must point at an APIM backend
         that fronts a text-embedding-* deployment. We reference
-        "openai-embeddings" — deploy-apim.sh can create an embeddings deployment
-        + backend, OR you point it at an existing one. Confirm the embeddings
+        "openai-embeddings" — Provision an embeddings deployment and create a backend pointing to it. Confirm the embeddings
         model is available in your region.
      3. embeddings-backend-auth="system-assigned" => APIM's managed identity must
         have "Cognitive Services OpenAI User" on the embeddings account.
@@ -42,7 +41,7 @@
   <inbound>
     <base />
     <!-- BASE WIRING (required) — every demo policy must include these two
-         elements, because `az apim api policy create` REPLACES the API-level
+         elements, because `apply-policy.py` REPLACES the API-level
          policy (not layered). Without them, the API has no auth + no backend
          and every request returns HTTP 500. -->
     <set-backend-service backend-id="openai-pool" />

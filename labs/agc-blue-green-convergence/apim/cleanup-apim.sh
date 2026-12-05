@@ -39,9 +39,7 @@ while IFS=$'\t' read -r n l; do
 done < <(az cognitiveservices account list -g "$RG" --query "[?kind=='OpenAI'].[name, location]" -o tsv 2>/dev/null || true)
 
 echo "Deleting resource group '$RG'..."
-echo "NOTE: if APIM was created < ~45 min ago, this delete will block on it until the lock lifts."
-az group delete -n "$RG" --yes --no-wait
-echo "Delete started (running in the background). APIM, both OpenAI accounts, PEs, DNS and the VNet all go with it."
+az group delete -n "$RG" --yes
 
 # Purge the soft-deleted services so tomorrow's redeploy doesn't collide. We
 # fire-and-retry because the soft-deleted record can take a moment to appear
@@ -53,7 +51,8 @@ purge_apim() {  # $1 = name, $2 = location
     fi
     sleep 15
   done
-  echo "  WARNING: could not purge APIM '$1' after retries — purge manually later." >&2
+  echo "  Could not purge APIM '$1' after retries." >&2
+  return 1
 }
 purge_oai() {  # $1 = name, $2 = location
   for attempt in 1 2 3 4 5 6; do
@@ -62,18 +61,18 @@ purge_oai() {  # $1 = name, $2 = location
     fi
     sleep 15
   done
-  echo "  WARNING: could not purge OpenAI '$1' after retries — purge manually later." >&2
+  echo "  Could not purge OpenAI '$1' after retries." >&2
+  return 1
 }
 
 if [[ -n "$APIM_NAME" && -n "$APIM_LOC" ]]; then
   echo "Purging soft-deleted APIM '$APIM_NAME' in $APIM_LOC..."
-  purge_apim "$APIM_NAME" "$APIM_LOC" &
+  purge_apim "$APIM_NAME" "$APIM_LOC"
 fi
 for entry in "${OAI_NAMES_AND_LOCS[@]+"${OAI_NAMES_AND_LOCS[@]}"}"; do
   IFS=$'\t' read -r oai_name oai_loc <<< "$entry"
   [[ -z "$oai_name" || -z "$oai_loc" ]] && continue
   echo "Purging soft-deleted OpenAI '$oai_name' in $oai_loc..."
-  purge_oai "$oai_name" "$oai_loc" &
+  purge_oai "$oai_name" "$oai_loc"
 done
-wait 2>/dev/null || true
 echo "Purge attempts complete. Verify with: az apim deletedservice list  /  az cognitiveservices account list-deleted"

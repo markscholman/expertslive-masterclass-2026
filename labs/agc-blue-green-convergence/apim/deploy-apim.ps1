@@ -95,12 +95,9 @@ for ($i=1; $i -le 60; $i++) {
   $VnetName     = Get-Out vnetName
   $DnsZone      = Get-Out privateDnsZoneName
   if ($OaiPrimary -and $OaiSecondary) { break }
-  $names = @(& az cognitiveservices account list -g $Rg --query "[?kind=='OpenAI'].name" -o tsv 2>$null | Where-Object { $_ })
-  if ($names.Count -gt 0) {
-    if ($names[0]) { $OaiPrimary = $names[0] }
-    if ($names.Count -gt 1 -and $names[1]) { $OaiSecondary = $names[1] }
-    if ($OaiPrimary -and $OaiSecondary) { break }
-  }
+  $OaiPrimary = & az cognitiveservices account list -g $Rg --query "[?starts_with(name,'oai-primary-')].name | [0]" -o tsv
+  $OaiSecondary = & az cognitiveservices account list -g $Rg --query "[?starts_with(name,'oai-secondary-')].name | [0]" -o tsv
+  if ($OaiPrimary -and $OaiSecondary) { break }
   Write-Host "    ...still creating OpenAI accounts (attempt $i/60); sleeping 15s"
   Start-Sleep 15
 }
@@ -117,21 +114,18 @@ Write-Host ">>> STEP 3: private DNS check — OpenAI should resolve to a PE priv
 if ($OaiPrimary) {
   Write-Host "    Manual check from a host that can see the private zone:"
   Write-Host "      nslookup $OaiPrimary.openai.azure.com"
-  Write-Host "    Expect an answer in 10.226.0.x (the PE), NOT a public IP."
-  if (Get-Command kubectl -ErrorAction SilentlyContinue) {
-    & kubectl version --request-timeout=5s 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-      Write-Host "    Trying the lookup from inside the AKS cluster (needs VNet peering + DNS reachability)..."
-      & kubectl run dnscheck --rm -i --restart=Never --image=busybox:1.36 --request-timeout=60s -- nslookup "$OaiPrimary.openai.azure.com" 2>$null
-      if ($LASTEXITCODE -ne 0) { Write-Host "    (cluster lookup skipped/failed — peer the VNets and ensure the cluster uses a resolver that sees the private zone)" }
-    }
-  }
+  Write-Host "    Expect an answer in 10.200.0.x (the PE), NOT a public IP."
+
 }
 
 # ---- STEP 4 (OPTIONAL): peer the APIM VNet to the AKS-managed VNet ---------
-if ($PeerAksVnet -eq '1' -and $VnetName) {
+if ($PeerAksVnet -eq '1') {
+  $VnetName = 'vnet-apim-ai'
+  $DnsZone = 'privatelink.openai.azure.com'
+  Invoke-AzNone network vnet wait -g $Rg -n $VnetName --created --timeout 600
   Write-Host ""
   Write-Host ">>> STEP 4: peering APIM VNet '$VnetName' to the AKS-managed VNet..."
+  Invoke-AzNone aks wait -g $AksRg -n $AksName --created --timeout 1200
   $McRg = & az aks show -g $AksRg -n $AksName --query nodeResourceGroup -o tsv 2>$null
   if ($McRg) {
     $AksVnetName = & az network vnet list -g $McRg --query '[0].name' -o tsv 2>$null
@@ -151,7 +145,7 @@ if ($PeerAksVnet -eq '1' -and $VnetName) {
 # ---- STEP 5: WAIT for APIM (the long pole) --------------------------------
 Write-Host ""
 Write-Host ">>> STEP 5: waiting for APIM to finish provisioning (~30-45 min total from t=0)..."
-Write-Host "    Go run the AGC blue/green zero-drop reveal now — come back when this clears."
+Write-Host "    Go run the AGC blue/green failover exercise now — come back when this clears."
 $ApimName = ''
 for ($i=1; $i -le 180; $i++) {
   $ApimName = Get-Out apimName
@@ -166,7 +160,7 @@ for ($i=1; $i -le 180; $i++) {
   }
   Start-Sleep 20
 }
-if (-not $ApimName) { Write-Error "APIM never became visible. Check: az deployment group show -g $Rg -n $DeployName"; exit 1 }
+if (-not $ApimName -or $state -ne 'Succeeded') { Write-Error "APIM did not finish provisioning. Check: az deployment group show -g $Rg -n $DeployName"; exit 1 }
 
 Write-Host "    Confirming the Bicep deployment as a whole reached 'Succeeded'..."
 for ($i=1; $i -le 30; $i++) {
@@ -175,6 +169,8 @@ for ($i=1; $i -le 30; $i++) {
   if ($dstate -eq 'Failed') { Write-Error "Bicep deployment failed — see portal."; exit 1 }
   Start-Sleep 20
 }
+
+if ($dstate -ne 'Succeeded') { throw "Deployment did not finish: $dstate" }
 
 # Refresh outputs now that the deployment is done.
 $ApimName       = Get-Out apimName
@@ -230,26 +226,22 @@ if ($apimIps.Count -eq 0) {
 # ---- STEP 7: import the Azure OpenAI REST API into the APIM API shell ------
 Write-Host ""
 Write-Host ">>> STEP 7: importing the Azure OpenAI OpenAPI spec into API '$ApiName'..."
-$SpecUrl = "https://raw.githubusercontent.com/Azure/azure-rest-api-specs/main/specification/cognitiveservices/data-plane/AzureOpenAI/inference/stable/$OpenAiApiVersion/inference.json"
-& az apim api import -g $Rg --service-name $ApimName --api-id $ApiName --path openai --specification-format OpenApi --specification-url $SpecUrl -o none 2>$null
-if ($LASTEXITCODE -ne 0) {
-  Write-Host "    WARNING: spec import via URL failed — VERIFY-IN-TEST: download inference.json for OPENAI_API_VERSION=$OpenAiApiVersion and import with --specification-path."
-}
+$SpecUrl = "https://raw.githubusercontent.com/Azure/azure-rest-api-specs/69fd7074df3358b7e2880a354c540f036fc4d863/specification/cognitiveservices/data-plane/AzureOpenAI/inference/stable/$OpenAiApiVersion/inference.json"
+& az apim api import -g $Rg --service-name $ApimName --api-id $ApiName --path openai --specification-format OpenApi --specification-url $SpecUrl -o none
+if ($LASTEXITCODE -ne 0) { throw "OpenAPI import failed for $SpecUrl" }
 
 # A subscription key so attendees can call the gateway (az apim subscription was
 # removed from the CLI — go straight to ARM REST: PUT creates, listSecrets returns key).
-Write-Host "    Creating a demo subscription key ('ai-gw-demo') scoped to all APIs..."
+Write-Host "    Creating a demo subscription key ('ai-gw-demo') scoped to this API..."
 $ApimSubBase   = "https://management.azure.com/subscriptions/$SubId/resourceGroups/$Rg/providers/Microsoft.ApiManagement/service/$ApimName"
 $ApimApiVer    = '2022-08-01'
-$ApimScope     = "/subscriptions/$SubId/resourceGroups/$Rg/providers/Microsoft.ApiManagement/service/$ApimName/apis"
+$ApimScope     = "/subscriptions/$SubId/resourceGroups/$Rg/providers/Microsoft.ApiManagement/service/$ApimName/apis/$ApiName"
 $subBodyJson   = '{"properties":{"scope":"' + $ApimScope + '","displayName":"AI GW demo key"}}'
 $sbf = New-JsonFile $subBodyJson
 try {
-  & az rest --method put --uri "$ApimSubBase/subscriptions/ai-gw-demo?api-version=$ApimApiVer" --body "@$sbf" -o none 2>$null
+  & az rest --method put --uri "$ApimSubBase/subscriptions/ai-gw-demo?api-version=$ApimApiVer" --body "@$sbf" -o none
+  if ($LASTEXITCODE -ne 0) { throw "Could not create the demo subscription" }
 } finally { Remove-Item $sbf -Force -ErrorAction SilentlyContinue }
-$SubKey = & az rest --method post --uri "$ApimSubBase/subscriptions/ai-gw-demo/listSecrets?api-version=$ApimApiVer" --query primaryKey -o tsv 2>$null
-if (-not $SubKey) { $SubKey = '<create-in-portal>' }
-
 $gwUrl = if ($ApimGw) { $ApimGw } else { "https://$ApimName.azure-api.net" }
 Write-Host @"
 
@@ -261,10 +253,11 @@ Write-Host @"
   OpenAI primary   : $OaiPrimary   ($OpenAiPrimaryLocation)
   OpenAI secondary : $OaiSecondary ($OpenAiSecondaryLocation)
   Model deployment : $ModelDeploy
-  Demo sub key     : $SubKey
+  Load the demo key into your shell:
+    `$SubKey = az rest --method post --uri "${ApimSubBase}/subscriptions/ai-gw-demo/listSecrets?api-version=$ApimApiVer" --query primaryKey -o tsv
 
-  Smoke test (no policy yet) — should return a completion:
-    curl -s "$gwUrl/openai/deployments/$ModelDeploy/chat/completions?api-version=$OpenAiApiVersion" -H "Ocp-Apim-Subscription-Key: $SubKey" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"Say hi in 3 words"}]}'
+  Smoke test (baseline pool and managed identity) — should return a completion:
+    curl -s "$gwUrl/openai/deployments/$ModelDeploy/chat/completions?api-version=$OpenAiApiVersion" -H "Ocp-Apim-Subscription-Key: `$SubKey" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"Say hi in 3 words"}]}'
 
     # NOTE: APIM's default subscription-key header on this API is
     # 'Ocp-Apim-Subscription-Key'. The native Azure OpenAI client uses 'api-key' —
@@ -272,17 +265,17 @@ Write-Host @"
 
   APPLY THE FOUR POLICIES ONE AT A TIME (re-run after editing each XML):
 
-    # 1) Token rate-limit (watch the 3rd call get 429 + Retry-After)
-    az apim api policy create -g $Rg --service-name $ApimName --api-id $ApiName --xml-path "$PolicyDir/token-rate-limit.xml"
+    # 1) Token rate-limit (repeat until the token budget is exhausted)
+    python "$ScriptDir/apply-policy.py" "$Rg" "$ApimName" "$PolicyDir/token-rate-limit.xml"
 
     # 2) Semantic cache (reword a prompt -> instant, ~0 tokens) — PREREQ: external Redis + embeddings backend (see README)
-    az apim api policy create -g $Rg --service-name $ApimName --api-id $ApiName --xml-path "$PolicyDir/semantic-cache.xml"
+    python "$ScriptDir/apply-policy.py" "$Rg" "$ApimName" "$PolicyDir/semantic-cache.xml"
 
     # 3) Weighted load-balance across both backends (watch the split move)
-    az apim api policy create -g $Rg --service-name $ApimName --api-id $ApiName --xml-path "$PolicyDir/load-balance.xml"
+    python "$ScriptDir/apply-policy.py" "$Rg" "$ApimName" "$PolicyDir/load-balance.xml"
 
-    # 4) Circuit breaker — fail one backend, watch APIM serve 100% from the survivor
-    az apim api policy create -g $Rg --service-name $ApimName --api-id $ApiName --xml-path "$PolicyDir/circuit-breaker.xml"
+    # 4) Circuit breaker — throttle one lab backend and record status codes and regions
+    python "$ScriptDir/apply-policy.py" "$Rg" "$ApimName" "$PolicyDir/circuit-breaker.xml"
 
   Tear everything down when done (APIM Dev SKU is non-deletable for ~30-45 min after create):
     ./cleanup-apim.ps1 -Rg $Rg
