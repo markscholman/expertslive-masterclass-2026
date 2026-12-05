@@ -160,7 +160,7 @@ resource spokeToHub 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@20
 // ---- Route table for the client subnet -----------------------------------
 // Ships EMPTY on purpose. Part B adds routes live so attendees watch the
 // behavior change:
-//   1. a legacy /32 UDR per PE IP -> firewall  (gets silently bypassed)
+//   1. a legacy /32 UDR per PE IP -> firewall  (inspect the active effective route)
 //   2. after enabling RouteTableEnabled PE network policies, a single
 //      summary /24 UDR -> firewall  (now actually honored)
 //

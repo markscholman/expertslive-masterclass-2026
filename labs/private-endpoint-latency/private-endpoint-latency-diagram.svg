@@ -12,8 +12,8 @@
   </defs>
 
   <!-- Title -->
-  <text x="640" y="40" text-anchor="middle" font-size="29" font-weight="700" fill="#201F1E">A Private Endpoint never carries data</text>
-  <text x="640" y="72" text-anchor="middle" font-size="16" fill="#605E5C">Both PEs live in one local subnet — yet latency tracks the storage account's real region, not the PE's</text>
+  <text x="640" y="40" text-anchor="middle" font-size="29" font-weight="700" fill="#201F1E">Private endpoint placement and Blob latency</text>
+  <text x="640" y="72" text-anchor="middle" font-size="16" fill="#605E5C">Both private IPs share a subnet. Compare TCP latency to the two storage regions.</text>
 
   <!-- ================= Region A band ================= -->
   <rect x="40" y="100" width="770" height="470" rx="14" fill="#EAF3FB" stroke="#0078D4" stroke-width="2"/>
@@ -74,8 +74,8 @@
   <!-- ================= Legend ================= -->
   <rect x="40" y="586" width="1200" height="110" rx="10" fill="#FAF9F8" stroke="#D2D0CE" stroke-width="1"/>
   <line x1="64" y1="612" x2="104" y2="612" stroke="#107C10" stroke-width="3"/>
-  <text x="116" y="617" font-size="13.5" fill="#323130">Data plane — client NIC straight to the storage account over Microsoft's backbone. It never touches the private endpoint.</text>
+  <text x="116" y="617" font-size="13.5" fill="#323130">TCP probes from the VM measured 1.4 ms to Australian storage and 256.4 ms to German storage.</text>
   <line x1="64" y1="640" x2="104" y2="640" stroke="#8A8886" stroke-width="2.5" stroke-dasharray="6,4"/>
-  <text x="116" y="645" font-size="13.5" fill="#323130">Control plane — all the PE does: inject a /32 route (next-hop InterfaceEndpoint) and a DNS A-record into local NICs.</text>
-  <text x="64" y="678" font-size="14" font-weight="700" fill="#A4262C">Both FQDNs resolve to local 10.20.2.x — DNS can't tell them apart. The ~80× latency gap is pure geography ⇒ the PE is a shim, not a hop.</text>
+  <text x="116" y="645" font-size="13.5" fill="#323130">The deployment links a private DNS zone and the client sees an InterfaceEndpoint /32 for each private IP.</text>
+  <text x="64" y="678" font-size="14" font-weight="700" fill="#A4262C">Both FQDNs resolve inside 10.20.2.0/24. Use the VM measurements to compare the backing regions.</text>
 </svg>

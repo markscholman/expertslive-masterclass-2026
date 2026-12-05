@@ -53,6 +53,8 @@ Write-Host "Subscription: $(Invoke-AzOut account show --query name -o tsv)"
 if (-not (Test-Path $SshKey)) {
   Write-Host "No SSH public key at $SshKey — generating a new key pair..."
   $priv = $SshKey -replace '\.pub$',''
+  $keyDirectory = Split-Path -Parent $SshKey
+  if ($keyDirectory) { New-Item -ItemType Directory -Force -Path $keyDirectory | Out-Null }
   & ssh-keygen -t rsa -b 4096 -f $priv -N '' -q
   if ($LASTEXITCODE -ne 0) { Write-Error "ssh-keygen failed. On Windows, enable the OpenSSH Client optional feature."; exit 1 }
 }
@@ -71,15 +73,16 @@ $SubIdForProbe = Invoke-AzOut account show --query id -o tsv
 
 function Test-Region { param([string]$R)  # returns $true if all checks pass
   $failed = ''
-  # 1. gpt-4o Standard SKU availability + non-deprecated version
-  $skuHit = & az cognitiveservices model list -l $R --query "[?model.name=='$ModelName' && model.version=='$ModelVersion' && contains(model.skus[].name, 'Standard')] | [0].model.version" -o tsv 2>$null
-  if (-not $skuHit) { $failed += 'gpt-4o-Standard ' }
-  # 2. AI Search standard SKU quota
-  $searchLimit = & az rest --method get --uri "https://management.azure.com/subscriptions/$SubIdForProbe/providers/Microsoft.Search/locations/$R/usages?api-version=2024-06-01-preview" --query "value[?name.value=='standard'].limit | [0]" -o tsv 2>$null
-  if ($searchLimit -notmatch '^[1-9]') { $failed += 'search-standard ' }
-  # 3. (no reliable Cosmos pre-flight; surfaced by the actual deploy if it fails)
+  # 1. model GlobalStandard SKU availability + non-deprecated version
+  $skuHit = & az cognitiveservices model list -l $R --query "[?model.name=='$ModelName' && model.version=='$ModelVersion' && contains(model.skus[].name, 'GlobalStandard')] | [0].model.version" -o tsv 2>$null
+  if (-not $skuHit) { $failed += 'model-GlobalStandard ' }
+  $quotaJson = & az cognitiveservices usage list -l $R --query "[?name.value=='OpenAI.GlobalStandard.$ModelName'] | [0]" -o json
+  $quota = if ($LASTEXITCODE -eq 0 -and $quotaJson) { $quotaJson | ConvertFrom-Json }
+  if (-not $quota -or ($quota.limit - $quota.currentValue) -lt [int]$ModelCapacity) { $failed += 'model-quota ' }
+  $searchAvailable = & az rest --method get --uri "https://management.azure.com/subscriptions/$SubIdForProbe/providers/Microsoft.Search/locations/$R/usages?api-version=2024-06-01-preview" --query "length(value[?name.value=='standard' && currentValue < limit])" -o tsv
+  if ($searchAvailable -ne '1') { $failed += 'search-standard ' }
   if ($failed) { Write-Host "    [$R] FAIL: $failed"; return $false }
-  Write-Host "    [$R] OK (gpt-4o Standard + AI Search quota)"
+  Write-Host "    [$R] OK (model GlobalStandard + AI Search quota)"
   return $true
 }
 
@@ -137,19 +140,19 @@ Write-Host @"
   Jump VM                : $JumpVm   (no public IP — reach it via Bastion)
 
   1) GET INSIDE THE VNET — connect to the jump box via Bastion:
-       az network bastion ssh --name $BastionName --resource-group $Rg --target-resource-id `$(az vm show -g $Rg -n $JumpVm --query id -o tsv) --auth-type ssh-key --username $AdminUser --ssh-key $SshKey
+       In the Azure portal, open the jump VM, choose Connect > Bastion,
+       and use the Linux admin username and matching SSH private key.
 
   2) PROVE PRIVATE DNS (run ON the jump box — every name should be 192.168.1.x):
-       check-private-dns.sh $CogFqdn $OaiFqdn $SearchFqdn $BlobFqdn $CosmosFqdn
-     Then run the SAME nslookups from your laptop (outside) — they fail. That
-     gap IS the private landing zone.
+       check-private-dns.sh ${FoundryAcct}.services.ai.azure.com $CogFqdn $OaiFqdn $SearchFqdn $BlobFqdn $CosmosFqdn
+     Compare the private addresses with DNS answers from your laptop.
 
   3) RUN AN AGENT END-TO-END (on the jump box, inside the venv):
-       /opt/agentvenv/bin/python run-agent.py "https://$FoundryAcct.services.ai.azure.com/api/projects/$FoundryProj"
+       /opt/agentvenv/bin/python /usr/local/bin/run-agent.py "https://$FoundryAcct.services.ai.azure.com/api/projects/$FoundryProj" "$ModelName"
      (Confirm the exact project endpoint in the Foundry portal — Project > Overview.)
 
-  4) INSPECT EGRESS — tour the Azure Firewall logs to see only the allowlisted
-     AAD / Container Apps FQDNs leaving, with NO TLS inspection.
+  4) INSPECT EGRESS — check the agent subnet route and firewall rules.
+     To inspect traffic logs, configure a diagnostic destination first.
 
   Tear down when done (PURGES Foundry BEFORE the VNet — required):
        ./cleanup.ps1 -Rg $Rg

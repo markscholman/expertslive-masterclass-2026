@@ -38,7 +38,7 @@
   <inbound>
     <base />
     <!-- BASE WIRING — `set-backend-service` was already here. We also need
-         `authentication-managed-identity` because `az apim api policy create`
+         `authentication-managed-identity` because `apply-policy.py`
          REPLACES the API-level policy, so any auth from a previously-applied
          policy is gone. Without this line every call returns HTTP 500. -->
     <!-- Same pool as load-balance.xml; the pool members carry the breakers. -->

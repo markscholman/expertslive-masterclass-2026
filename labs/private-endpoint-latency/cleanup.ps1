@@ -21,11 +21,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if (-not (Get-Command az -ErrorAction SilentlyContinue)) { Write-Error "Azure CLI (az) not found."; exit 1 }
+. (Join-Path $PSScriptRoot "scripts/subscription.ps1")
 & az account show 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Error "Not logged in. Run: az login"; exit 1 }
 
-& az group show -n $Rg 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) {
+$exists = & az group exists -n $Rg
+if ($LASTEXITCODE -ne 0 -or $exists -notin @('true','false')) { throw 'Could not verify the resource group.' }
+if ($exists -eq 'false') {
   Write-Host "Resource group '$Rg' does not exist — nothing to delete."
   exit 0
 }

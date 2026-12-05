@@ -75,26 +75,24 @@ SKIP_REGION_PROBE="${SKIP_REGION_PROBE:-0}"
 
 probe_region() {  # $1 = region. returns 0 if all three checks pass.
   local r="$1" failed=""
-  # 1. gpt-4o Standard SKU availability + non-deprecated version
-  if ! az cognitiveservices model list -l "$r" --query "[?model.name=='$MODEL_NAME' && model.version=='$MODEL_VERSION' && contains(model.skus[].name, 'Standard')] | [0].model.version" -o tsv 2>/dev/null | grep -q .; then
-    failed="${failed}gpt-4o-Standard "
+  # 1. model GlobalStandard SKU availability + non-deprecated version
+  if ! az cognitiveservices model list -l "$r" --query "[?model.name=='$MODEL_NAME' && model.version=='$MODEL_VERSION' && contains(model.skus[].name, 'GlobalStandard')] | [0].model.version" -o tsv 2>/dev/null | grep -q .; then
+    failed="${failed}model-GlobalStandard "
   fi
-  # 2. AI Search standard SKU availability — we don't have a perfect probe,
-  #    but `az search service list-skus` shows quota status.
-  if ! az rest --method get --uri "https://management.azure.com/subscriptions/$(az account show --query id -o tsv)/providers/Microsoft.Search/locations/${r}/usages?api-version=2024-06-01-preview" --query "value[?name.value=='standard'].limit | [0]" -o tsv 2>/dev/null | grep -qE '^[1-9]'; then
-    failed="${failed}search-standard "
+  # Quota is per subscription, region and model SKU. The catalog alone does not reserve capacity.
+  local used limit
+  read -r used limit <<< "$(az cognitiveservices usage list -l "$r" --query "[?name.value=='OpenAI.GlobalStandard.$MODEL_NAME'] | [0].[currentValue,limit]" -o tsv | tr '\n' ' ')"
+  if [[ ! "$used" =~ ^[0-9]+([.]0+)?$ || ! "$limit" =~ ^[0-9]+([.]0+)?$ ]] || (( ${limit%%.*} - ${used%%.*} < MODEL_CAPACITY )); then
+    failed="${failed}model-quota "
   fi
-  # 3. Cosmos DB capacity — there's no perfect pre-flight; best effort is the
-  #    sql account-level NameAvailability check that also surfaces "region not
-  #    available for new accounts" hints. We don't fail solely on this — it's
-  #    a soft signal.
-  # (deliberately no Cosmos probe — Azure does not expose a reliable
-  # pre-flight; if it fails, we surface the error from the actual deploy.)
+  local search_available
+  search_available="$(az rest --method get --uri "https://management.azure.com/subscriptions/$(az account show --query id -o tsv)/providers/Microsoft.Search/locations/${r}/usages?api-version=2024-06-01-preview" --query "length(value[?name.value=='standard' && currentValue < limit])" -o tsv)"
+  [[ "$search_available" == 1 ]] || failed="${failed}search-standard "
   if [[ -n "$failed" ]]; then
     echo "    [$r] FAIL: $failed"
     return 1
   fi
-  echo "    [$r] OK (gpt-4o Standard + AI Search quota)"
+  echo "    [$r] OK (model GlobalStandard + AI Search quota)"
   return 0
 }
 
@@ -168,28 +166,25 @@ cat <<EOF
   Jump VM                : $JUMP_VM   (no public IP — reach it via Bastion)
 
   1) GET INSIDE THE VNET — connect to the jump box via Bastion:
-       az network bastion ssh \\
-         --name $BASTION_NAME --resource-group $RG \\
-         --target-resource-id \$(az vm show -g $RG -n $JUMP_VM --query id -o tsv) \\
-         --auth-type ssh-key --username $ADMIN_USER --ssh-key $SSH_KEY
+       In the Azure portal, open the jump VM, choose Connect > Bastion,
+       and use the Linux admin username and matching SSH private key.
 
   2) PROVE PRIVATE DNS (run ON the jump box — every name should be 192.168.1.x):
        check-private-dns.sh \\
-         $COG_FQDN \\
+         ${FOUNDRY_ACCT}.services.ai.azure.com $COG_FQDN \\
          $OAI_FQDN \\
          $SEARCH_FQDN \\
          $BLOB_FQDN \\
          $COSMOS_FQDN
-     Then run the SAME nslookups from your laptop (outside) — they fail. That
-     gap IS the private landing zone.
+     Compare the private addresses with DNS answers from your laptop.
 
   3) RUN AN AGENT END-TO-END (on the jump box, inside the venv):
-       /opt/agentvenv/bin/python run-agent.py \\
-         "https://${FOUNDRY_ACCT}.services.ai.azure.com/api/projects/${FOUNDRY_PROJ}"
+       /opt/agentvenv/bin/python /usr/local/bin/run-agent.py \\
+         "https://${FOUNDRY_ACCT}.services.ai.azure.com/api/projects/${FOUNDRY_PROJ}" "$MODEL_NAME"
      (Confirm the exact project endpoint in the Foundry portal — Project > Overview.)
 
-  4) INSPECT EGRESS — tour the Azure Firewall logs to see only the allowlisted
-     AAD / Container Apps FQDNs leaving, with NO TLS inspection.
+  4) INSPECT EGRESS — check the agent subnet route and firewall rules.
+     To inspect traffic logs, configure a diagnostic destination first.
 
   Tear down when done (PURGES Foundry BEFORE the VNet — required, see below):
        RG=$RG ${SCRIPT_DIR}/cleanup.sh

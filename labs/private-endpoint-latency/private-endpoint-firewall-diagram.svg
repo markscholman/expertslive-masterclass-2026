@@ -13,7 +13,7 @@
 
   <!-- Title -->
   <text x="640" y="40" text-anchor="middle" font-size="29" font-weight="700" fill="#201F1E">Your routes might be lying — and the firewall is a proxy</text>
-  <text x="640" y="72" text-anchor="middle" font-size="16" fill="#605E5C">Parts B &amp; C: a /32 UDR loses to the injected PE route; AzFW app rules terminate TLS and do their own DNS</text>
+  <text x="640" y="72" text-anchor="middle" font-size="16" fill="#605E5C">Compare effective routes, far TCP latency and an authenticated Blob request.</text>
 
   <!-- ================= HUB band ================= -->
   <rect x="40" y="100" width="440" height="380" rx="14" fill="#FDF1E9" stroke="#CA5010" stroke-width="2"/>
@@ -60,30 +60,30 @@
   <!-- ================= The route LIE (red, Part B) ================= -->
   <!-- /32 UDR points at firewall but injected /32 wins -->
   <path d="M 720 238 C 660 250, 560 300, 612 330" fill="none" stroke="#C4314B" stroke-width="3" marker-end="url(#arrRed)"/>
-  <text x="560" y="300" text-anchor="middle" font-size="12.5" font-weight="700" fill="#C4314B">B: /32 UDR ignored →</text>
-  <text x="560" y="316" text-anchor="middle" font-size="11.5" fill="#C4314B">traffic still lands on the PE</text>
+  <text x="560" y="300" text-anchor="middle" font-size="12.5" font-weight="700" fill="#C4314B">B: active /32 UDR</text>
+  <text x="560" y="316" text-anchor="middle" font-size="11.5" fill="#C4314B">next hop: firewall</text>
 
   <!-- ================= The fix path (green, Part B step 3) ================= -->
   <path d="M 700 250 C 540 380, 360 360, 296 282" fill="none" stroke="#107C10" stroke-width="3" marker-end="url(#arrGreen)"/>
-  <text x="430" y="470" text-anchor="middle" font-size="12.5" font-weight="700" fill="#107C10">B-fix: RouteTableEnabled + summary /24 UDR → firewall is hop 1</text>
+  <text x="430" y="470" text-anchor="middle" font-size="12.5" font-weight="700" fill="#107C10">RouteTableEnabled + summary /24 routes both endpoints to the firewall</text>
 
   <!-- ================= Part C proxy path (orange) ================= -->
   <path d="M 260 186 C 260 150, 360 150, 612 414" fill="none" stroke="#CA5010" stroke-width="3" stroke-dasharray="2,3" marker-end="url(#arrOrange)"/>
-  <text x="430" y="120" text-anchor="middle" font-size="12.5" font-weight="700" fill="#CA5010">C: AzFW terminates TLS, reads SNI, re-resolves via linked DNS → new TCP onward</text>
+  <text x="430" y="120" text-anchor="middle" font-size="12.5" font-weight="700" fill="#CA5010">C: HTTPS application rule and private DNS</text>
 
   <!-- ================= Legend ================= -->
   <rect x="40" y="500" width="1200" height="196" rx="10" fill="#FAF9F8" stroke="#D2D0CE" stroke-width="1"/>
 
   <line x1="64" y1="528" x2="104" y2="528" stroke="#C4314B" stroke-width="3"/>
-  <text x="116" y="533" font-size="13.5" fill="#323130"><tspan font-weight="700">Part B — the lie:</tspan> an exact /32 UDR → firewall can be SILENTLY beaten by the PE's injected /32 (next-hop InterfaceEndpoint). The route table swears the firewall is next-hop; traceroute still hits the PE.</text>
+  <text x="116" y="533" font-size="13.5" fill="#323130">Legacy /32 UDRs were active in the rehearsed spoke. Check the system route state.</text>
 
   <line x1="64" y1="558" x2="104" y2="558" stroke="#107C10" stroke-width="3"/>
-  <text x="116" y="563" font-size="13.5" fill="#323130"><tspan font-weight="700">Part B — the fix:</tspan> enable <tspan font-family="Consolas, monospace">--ple-network-policies RouteTableEnabled</tspan> on snet-pe, then ONE summary /24 UDR → firewall. Now AzFW instances (10.30.0.x/.y) are traceroute hop 1.</text>
+  <text x="116" y="563" font-size="13.5" fill="#323130">A summary /24 routed both endpoints via the firewall. The far TCP RTT fell to about 2 ms.</text>
 
   <line x1="64" y1="588" x2="104" y2="588" stroke="#CA5010" stroke-width="3" stroke-dasharray="2,3"/>
-  <text x="116" y="593" font-size="13.5" fill="#323130"><tspan font-weight="700">Part C — the proxy:</tspan> an AzFW APPLICATION rule terminates TLS, reads the SNI, and does its OWN DNS lookup — so the privatelink.blob zone MUST be linked to the hub VNet, or AzFW resolves the public IP and bypasses the PE.</text>
+  <text x="116" y="593" font-size="13.5" fill="#323130">List the same private container before, during and after removing the hub DNS link.</text>
 
-  <text x="64" y="630" font-size="14" font-weight="700" fill="#CA5010">The "impossible" mtr: the far-region blob answers in ~5 ms THROUGH the firewall — because AzFW is the real TCP endpoint, not Germany. Destination IP is irrelevant; SNI is everything.</text>
+  <text x="64" y="630" font-size="14" font-weight="700" fill="#CA5010">Expected Storage result: 200 with the link, 403 AuthorizationFailure without it, then 200 after restoration.</text>
 
-  <text x="64" y="664" font-size="13.5" fill="#605E5C">Troubleshooting order: (1) what /32 was injected?  (2) what next-hop did it get?  (3) who's proxying?  ·  Note: no VPN gateway here — see VERIFY-IN-TEST in part-b-routes.sh.</text>
+  <text x="64" y="664" font-size="13.5" fill="#605E5C">The TCP probe can succeed before HTTPS is allowed. Check the Storage operation separately.</text>
 </svg>

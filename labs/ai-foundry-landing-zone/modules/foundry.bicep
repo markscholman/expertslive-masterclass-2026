@@ -22,6 +22,7 @@ param location string
 
 param foundryName string
 param projectName string
+param jumpPrincipalId string
 
 @description('Resource id of the delegated agent subnet (Microsoft.App/environments).')
 param agentSubnetId string
@@ -182,53 +183,61 @@ resource cosmosConnection 'Microsoft.CognitiveServices/accounts/projects/connect
 }
 
 // ---------------------------------------------------------------------------
-// 5) CAPABILITY HOST (account-level + project-level) — wires the agent runtime
-// ---------------------------------------------------------------------------
-// VERIFY-IN-TEST: capabilityHosts child type, api-version, and the exact
-// property names for the three connection arrays. The Apr-2026 docs use a
-// project-scoped capabilityHost referencing the three connections by NAME:
-//   storageConnections, vectorStoreConnections, threadStorageConnections
-// Each MUST be a single-element, non-empty array (see troubleshooting errors).
-resource accountCapabilityHost 'Microsoft.CognitiveServices/accounts/capabilityHosts@2026-03-01' = {
-  parent: foundry
-  name: '${foundryName}-caphost'
-  properties: {
-    capabilityHostKind: 'Agents'
-  }
-  dependsOn: [ project ]
-}
-
-resource projectCapabilityHost 'Microsoft.CognitiveServices/accounts/projects/capabilityHosts@2026-03-01' = {
-  parent: project
-  name: '${projectName}-caphost'
-  properties: {
-    capabilityHostKind: 'Agents'
-    // The 2026-03-01 schema requires FOUR connection arrays, each with EXACTLY ONE
-    // non-empty value. Per the current MS Learn / foundry-samples reference shape:
-    //   storageConnections       -> blob storage (file uploads)
-    //   threadStorageConnections -> Cosmos DB (agent thread state)
-    //   vectorStoreConnections   -> Cosmos DB (used AS the vector store, not Search)
-    //   aiServicesConnections    -> Azure AI Search (the RAG / search layer)
-    // Earlier preview API versions silently accepted vectorStoreConnections=Search
-    // and worked WITHOUT aiServicesConnections; under 2026-03-01 the agent runtime
-    // calls AmlRp with the new schema and the missing aiServicesConnections /
-    // misassigned vectorStoreConnections fails with cryptic VNet-id errors.
-    storageConnections:       [ storageConnection.name ]
-    threadStorageConnections: [ cosmosConnection.name ]
-    vectorStoreConnections:   [ cosmosConnection.name ]
-    aiServicesConnections:    [ searchConnection.name ]
-  }
-  dependsOn: [
-    accountCapabilityHost
-    storageConnection
-    searchConnection
-    cosmosConnection
-  ]
-}
-
+// Grant the project's runtime identity access to its BYO resources.
+resource search 'Microsoft.Search/searchServices@2024-06-01-preview' existing = { name: searchName }
 // ---- Outputs -------------------------------------------------------------
 output foundryAccountId          string = foundry.id
 output foundryAccountName        string = foundryName
 output foundryPrincipalId        string = foundry.identity.principalId
 output projectPrincipalId        string = project.identity.principalId
 output projectResourceId         string = project.id
+
+resource jumpFoundryUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(project.id, jumpPrincipalId, '53ca6127-db72-4b80-b1b0-d745d6d5456d')
+  scope: project
+  properties: {
+    principalId: jumpPrincipalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '53ca6127-db72-4b80-b1b0-d745d6d5456d')
+  }
+}
+
+resource blobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(byoStorage.id, project.id, 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+  scope: byoStorage
+  properties: {
+    principalId: project.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+  }
+}
+
+resource cosmosOperator 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(byoCosmos.id, project.id, '230815da-be43-4aae-9cb4-875f7bd000aa')
+  scope: byoCosmos
+  properties: {
+    principalId: project.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '230815da-be43-4aae-9cb4-875f7bd000aa')
+  }
+}
+
+resource searchContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(search.id, project.id, '7ca78c08-252a-4471-8644-bb5ff32d4ba0')
+  scope: search
+  properties: {
+    principalId: project.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7ca78c08-252a-4471-8644-bb5ff32d4ba0')
+  }
+}
+
+resource indexContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(search.id, project.id, '8ebe5a00-799e-43f5-93ac-243d3dce84a7')
+  scope: search
+  properties: {
+    principalId: project.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8ebe5a00-799e-43f5-93ac-243d3dce84a7')
+  }
+}

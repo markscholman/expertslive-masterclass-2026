@@ -32,8 +32,10 @@ if (-not (Get-Command az -ErrorAction SilentlyContinue)) { Write-Error "Azure CL
 & az account show 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Error "Not logged in. Run: az login"; exit 1 }
 
-& az group show -n $Rg 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) { Write-Host "Resource group '$Rg' does not exist — nothing to delete."; exit 0 }
+$exists = & az group exists -n $Rg
+if ($LASTEXITCODE -ne 0) { throw "Could not verify $Rg" }
+if ($exists -eq 'false') { Write-Host "Group '$Rg' is already absent."; exit 0 }
+if ($exists -ne 'true') { throw "Unexpected existence result for $Rg" }
 
 Write-Host "This will DELETE + PURGE the Foundry resource, then delete resource group: $Rg"
 & az resource list -g $Rg --query "[].{name:name, type:type}" -o table
@@ -46,32 +48,45 @@ if ($Confirm1 -ne '1') {
 # ---- 1) Find the Foundry (Cognitive Services AIServices) account(s) -------
 Write-Host "Locating Foundry account(s) in '$Rg'..."
 $foundryAccts = @(& az cognitiveservices account list -g $Rg --query "[?kind=='AIServices'].name" -o tsv 2>$null | Where-Object { $_ })
+if ($LASTEXITCODE -ne 0) { throw "Could not list Foundry accounts in $Rg" }
 if ($foundryAccts.Count -eq 0) { Write-Host "  (no AIServices account found — maybe already removed; continuing to RG delete.)" }
 
 # ---- 2) Delete + PURGE each Foundry account (releases the subnet SAL) ------
 foreach ($acct in $foundryAccts) {
   if (-not $acct) { continue }
   $loc = & az cognitiveservices account show -g $Rg -n $acct --query location -o tsv 2>$null
+  if ($LASTEXITCODE -ne 0) { throw "Could not read the location of $acct" }
+  $projects = & az cognitiveservices account project list -g $Rg -n $acct --query '[].name' -o tsv
+  if ($LASTEXITCODE -ne 0) { throw "Could not list projects in $acct" }
+  foreach ($project in $projects) {
+    $project = ($project -split "/")[-1]
+    Write-Host "Deleting project '$project' from '$acct'..."
+    & az cognitiveservices account project delete -g $Rg -n $acct --project-name $project -o none
+    if ($LASTEXITCODE -ne 0) { throw "Project deletion failed for $project" }
+  }
   Write-Host "Deleting Foundry account '$acct' (soft delete)..."
-  & az cognitiveservices account delete -g $Rg -n $acct -o none 2>$null
+  & az cognitiveservices account delete -g $Rg -n $acct -o none
+  if ($LASTEXITCODE -ne 0) { throw "Account deletion failed for $acct" }
 
   Write-Host "Purging Foundry account '$acct' (removes the soft-deleted copy + its subnet SAL)..."
+  $purged = $false
   for ($a=1; $a -le 6; $a++) {
     & az cognitiveservices account purge -g $Rg -n $acct -l $loc -o none 2>$null
-    if ($LASTEXITCODE -eq 0) { Write-Host "  purged '$acct'."; break }
+    if ($LASTEXITCODE -eq 0) { $purged = $true; Write-Host "  purged '$acct'."; break }
     Write-Host "  (not purgeable yet — retrying in 15s, attempt $a/6)"
     Start-Sleep 15
   }
+  if (-not $purged) { throw "Purge failed for $acct in $Rg" }
 }
 
-# Safety net: purge any lingering soft-deleted AIServices account referencing this lab.
-Write-Host "Checking for any lingering soft-deleted Foundry accounts to purge..."
-$deleted = @(& az cognitiveservices account list-deleted --query "[?contains(name, 'foundry')].{name:name, location:location, rg:resourceGroup}" -o tsv 2>$null | Where-Object { $_ })
+# Recover a previous interrupted teardown using only this group's deleted accounts.
+$deleted = & az cognitiveservices account list-deleted --query '[].[id,location,name]' -o tsv
+if ($LASTEXITCODE -ne 0) { throw 'Could not list deleted accounts.' }
 foreach ($row in $deleted) {
-  $p = $row -split "`t"
-  if (-not $p[0]) { continue }
-  Write-Host "  purging soft-deleted '$($p[0])' ($($p[1]))..."
-  & az cognitiveservices account purge -g $p[2] -n $p[0] -l $p[1] -o none 2>$null
+  $id, $loc, $name = $row -split "`t"
+  if ($id -notlike "*/resourceGroups/$Rg/deletedAccounts/$name") { continue }
+  & az cognitiveservices account purge -g $Rg -l $loc -n $name -o none
+  if ($LASTEXITCODE -ne 0) { throw "Purge failed for $name in $Rg" }
 }
 
 # ---- 3) NOW delete the resource group (VNet, firewall, PEs, data, etc.) ----

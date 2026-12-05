@@ -12,20 +12,17 @@ Built for the **Azure Networking & AI Masterclass** (Experts Live NL 2026).
 
 [`labs/private-endpoint-latency/`](labs/private-endpoint-latency/)
 
-A Private Endpoint's location does **not** determine latency — round-trip time
-tracks the *backing service's* region, not where you placed the endpoint. Deploy
-a client and two endpoints, then prove it from inside the VNet. The optional
+Measure RTT to Australian and German Blob accounts while varying private endpoint placement. The optional
 `TOPOLOGY=cross-region` variant makes the point dramatic (client in one region,
 both endpoints in another), and Parts B/C add a hub + Azure Firewall to show how
 user-defined routes and application rules actually behave.
 
-### Lab 2A — Sub-second blue/green with Application Gateway for Containers
+### Lab 2A — Measuring blue/green failover with Application Gateway for Containers
 
 [`labs/agc-blue-green-convergence/`](labs/agc-blue-green-convergence/)
 
 Stand up AKS + the ALB controller + a weighted blue/green app, then kill the
-active backend live: traffic swings to the standby in **under a second, with
-zero dropped requests**. The `apim/` sub-module continues into an **APIM AI
+active backend while measuring time to the first GREEN response and counting HTTP failures. The `apim/` sub-module continues into an **APIM AI
 gateway** in front of Azure OpenAI — token-rate-limiting, semantic caching,
 weighted load-balancing across backends, and a circuit breaker.
 
@@ -41,9 +38,10 @@ agent runs end-to-end while the same name lookups fail from outside. That gap
 
 ## Prerequisites
 
-- An Azure subscription with Contributor access
-- Azure CLI (`az`) logged in (`az login`) with Bicep (`az bicep`)
-- `bash` (macOS / Linux) or PowerShell 7 (Windows), plus the per-lab tools noted in each lab's README (e.g. `kubectl`, `helm`)
+- Use the workshop subscription and confirm its name with `az account show --query name -o tsv`. Lab 2 also creates role assignments. The organizer must provide resource creation and role-assignment permissions at the scopes listed in each lab.
+- Install Azure CLI, run `az bicep install`, and check `az bicep version`. Lab 1 uses an OpenSSH client and Python 3 for Part C. The APIM policy helper also uses Python 3.
+- Use Bash on macOS/Linux or PowerShell 7 on Windows. The Kubernetes lab needs `kubectl` and Helm. On Windows, use Git Bash or WSL for the two blue/green demo scripts and check that `kubectl version --client` works in that shell. AKS pulls the container images directly.
+- On macOS, Homebrew users can install the CLI dependencies with `brew install azure-cli python kubernetes-cli helm@3 gettext`. For each workshop terminal, run `export PATH="$(brew --prefix helm@3)/bin:$(brew --prefix gettext)/bin:$PATH"`, then check `helm version --short` and `envsubst --version`.
 
 ## Running a lab
 

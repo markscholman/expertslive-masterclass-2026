@@ -73,6 +73,7 @@ $BicepDeployFw = switch ($DeployFirewall.ToLowerInvariant()) {
 if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
   Write-Error "Azure CLI (az) not found. Install it first."; exit 1
 }
+. (Join-Path $PSScriptRoot "scripts/subscription.ps1")
 & az account show 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Error "Not logged in. Run: az login"; exit 1 }
 
@@ -82,6 +83,8 @@ Write-Host "Subscription: $(Invoke-AzOut account show --query name -o tsv)"
 if (-not (Test-Path $SshKey)) {
   Write-Host "No SSH public key at $SshKey — generating a new key pair..."
   $priv = $SshKey -replace '\.pub$',''
+  $keyDirectory = Split-Path -Parent $SshKey
+  if ($keyDirectory) { New-Item -ItemType Directory -Force -Path $keyDirectory | Out-Null }
   & ssh-keygen -t rsa -b 4096 -f $priv -N '' -q
   if ($LASTEXITCODE -ne 0) { Write-Error "ssh-keygen failed. On Windows, enable the OpenSSH Client optional feature."; exit 1 }
   Write-Host "  -> Created $priv (private) + $SshKey (public)"
@@ -114,7 +117,7 @@ if ($TopologyLc -eq 'cross-region') {
 else {
   if ($BicepDeployFw -eq 'true') {
     Write-Host "Deploying lab '$DeployName' WITH hub + Azure Firewall ($FirewallTier)."
-    Write-Host "  (AzFW provisioning adds ~5-10 min and ~`$1.25/hr — Parts B & C enabled.)"
+    Write-Host "  Firewall deployment and data-processing charges depend on the selected tier."
   } else {
     Write-Host "Deploying lab '$DeployName' (Part A only; a few minutes; VPN-free design keeps this short)."
     Write-Host "  (Re-run with -DeployFirewall 1 to add the hub + firewall for Parts B & C.)"
@@ -164,7 +167,7 @@ if ($TopologyLc -eq 'cross-region') {
     NEAR ($NearRegion storage) should answer in SINGLE-DIGIT ms.
     FAR  ($FarRegion storage) should answer in ~200+ ms (PE-local, but the
       backend is genuinely $FarRegion away from the client).
-  The PE never carries data — it just hands the client an /32 + DNS record.
+  Compare destination replies with both private DNS answers.
 "@
 }
 

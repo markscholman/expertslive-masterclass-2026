@@ -164,12 +164,7 @@ $albManifest = (Get-Content (Join-Path $ScriptDir 'k8s/00-alb.yaml') -Raw).Repla
 $albManifest | & kubectl apply -f -
 if ($LASTEXITCODE -ne 0) { throw "kubectl apply of 00-alb.yaml failed" }
 
-Write-Host "Waiting for the AGC to reach 'Programmed' (ARM provisioning, ~5-6 min)..."
-for ($i=0; $i -lt 90; $i++) {
-  $dep = (& kubectl get applicationloadbalancer alb-test -n alb-test-infra -o jsonpath='{.status.conditions[?(@.type=="Deployment")].status}' 2>$null)
-  if ($dep -eq 'True') { Write-Host "  AGC is Programmed."; break }
-  Start-Sleep 10
-}
+
 
 # ---- Deploy the blue/green app + Gateway + weighted HTTPRoute -------------
 Write-Host "Deploying the blue/green app, Gateway and weighted HTTPRoute..."
@@ -181,13 +176,13 @@ Write-Host "Deploying the blue/green app, Gateway and weighted HTTPRoute..."
 
 Write-Host "Waiting for the Gateway listener to be Programmed and assigned an FQDN..."
 $Fqdn = ''
-for ($i=0; $i -lt 60; $i++) {
+for ($i=0; $i -lt 90; $i++) {
   $Fqdn = (& kubectl get gateway gateway-01 -n test-infra -o jsonpath='{.status.addresses[0].value}' 2>$null)
   $prog = (& kubectl get gateway gateway-01 -n test-infra -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}' 2>$null)
   if ($Fqdn -and $prog -eq 'True') { break }
   Start-Sleep 10
 }
-if (-not $Fqdn) { Write-Warning "Gateway FQDN not assigned yet. Check: kubectl get gateway gateway-01 -n test-infra -o yaml" }
+if (-not $Fqdn -or $prog -ne 'True') { throw "Gateway did not become ready. Check: kubectl get gateway gateway-01 -n test-infra -o yaml" }
 
 $fqdnShown = if ($Fqdn) { $Fqdn } else { '<pending — re-check in a minute>' }
 Write-Host @"
@@ -204,8 +199,7 @@ Write-Host @"
   2) In TERMINAL B, kill the active (BLUE) backend live:
        bash $ScriptDir/scripts/kill-active.sh
 
-     Watch Terminal A: BLUE freezes, GREEN takes over in <1s,
-     and the FAIL counter stays at 0. That's the whole point.
+     In Terminal A, record the first GREEN response and any increase in FAIL.
 
   Reset for another run:
        kubectl scale deploy/backend-v1 -n test-infra --replicas=2

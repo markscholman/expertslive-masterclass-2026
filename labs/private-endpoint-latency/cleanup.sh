@@ -13,13 +13,16 @@ set -euo pipefail
 RG="${RG:-rg-pe-latency-lab}"
 
 command -v az >/dev/null || { echo "ERROR: Azure CLI (az) not found." >&2; exit 1; }
+source "$(dirname "${BASH_SOURCE[0]}")/scripts/subscription.sh"
 az account show >/dev/null 2>&1 || { echo "ERROR: Not logged in. Run: az login" >&2; exit 1; }
 
-if ! az group show -n "$RG" >/dev/null 2>&1; then
+exists="$(az group exists -n "$RG")"
+if [[ "$exists" == "false" ]]; then
   echo "Resource group '$RG' does not exist — nothing to delete."
   exit 0
 fi
 
+[[ "$exists" == "true" ]] || { echo "Could not verify the resource group." >&2; exit 1; }
 echo "This will DELETE resource group: $RG"
 az resource list -g "$RG" --query "[].{name:name, type:type}" -o table || true
 
