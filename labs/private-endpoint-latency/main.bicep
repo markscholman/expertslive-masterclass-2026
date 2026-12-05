@@ -1,13 +1,13 @@
 // ============================================================================
 //  Private Endpoint Latency Lab
-//  "A Private Endpoint never carries data" — simplified single-client topology
+//  "Measure RTT to two storage regions" — simplified single-client topology
 // ----------------------------------------------------------------------------
 //  Simplified single-client design:
 //   - ONE client VM + BOTH private endpoints live LOCALLY (Region A / "near").
 //   - The two storage accounts they target sit in TWO different regions.
 //   - Latency from the client to each storage differs entirely by the
 //     storage account's REAL region — even though both PEs are local NICs in
-//     the same subnet. Proof: the PE is a control-plane shim, never a hop.
+//     the same subnet. Compare the two TCP destinations.
 // ============================================================================
 
 targetScope = 'resourceGroup'

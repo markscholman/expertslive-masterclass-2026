@@ -8,7 +8,7 @@
 //  The cross-region reveal:
 //    Even though BOTH PE NICs live in Region B (Germany, far from the client),
 //    the storage account that ALSO lives in Region A (Australia) answers in
-//    single-digit ms — because the PE never carries data. The Australian
+//    single-digit ms — in the rehearsal. The Australian
 //    storage is reached directly over Microsoft's backbone, region-to-region,
 //    bypassing the German PE NIC entirely.
 //

@@ -12,9 +12,7 @@ Built for the **Azure Networking & AI Masterclass** (Experts Live NL 2026).
 
 [`labs/private-endpoint-latency/`](labs/private-endpoint-latency/)
 
-A Private Endpoint's location does **not** determine latency — round-trip time
-tracks the *backing service's* region, not where you placed the endpoint. Deploy
-a client and two endpoints, then prove it from inside the VNet. The optional
+Measure RTT to Australian and German Blob accounts while varying private endpoint placement. The optional
 `TOPOLOGY=cross-region` variant makes the point dramatic (client in one region,
 both endpoints in another), and Parts B/C add a hub + Azure Firewall to show how
 user-defined routes and application rules actually behave.

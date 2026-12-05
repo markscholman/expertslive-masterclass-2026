@@ -22,32 +22,21 @@ for fqdn in "$NEAR" "$FAR"; do
   dig +noall +answer "$fqdn"
   echo
 done
-echo "Both resolve to PRIVATE IPs in the LOCAL private-endpoint subnet (10.20.2.x)."
-echo "From DNS alone the two services look identical and equally 'local'."
+echo "Check both A records against the PE subnet: 10.20.2.0/24 (simple) or 10.30.1.0/24 (cross-region)."
 echo
 
 line
 echo "  STEP 2 - Latency: mtr -T -P 443 (TCP SYN to the data plane)"
 line
 echo "-> NEAR storage ($NEAR)"
-mtr -T -P 443 -c 20 --report --no-dns "$NEAR" || true
+mtr -T -P 443 -c 20 --report --no-dns "$NEAR"
 echo
 echo "-> FAR storage ($FAR)"
-mtr -T -P 443 -c 20 --report --no-dns "$FAR" || true
+mtr -T -P 443 -c 20 --report --no-dns "$FAR"
 echo
 
 line
-echo "  THE REVEAL"
+echo "  READ THE RESULTS"
 line
-cat <<'EOF'
-Both Private Endpoints are local NICs in the SAME subnet, yet:
-  * NEAR storage answers in single-digit milliseconds.
-  * FAR  storage answers in ~200+ ms.
-
-If the PE were a network hop / proxy, BOTH would be local-fast.
-They are not. The PE only injected a /32 route + a DNS record.
-The TCP handshake actually round-trips to the storage account's
-REAL region over Microsoft's backbone.
-
-==> A Private Endpoint never carries data. It is control-plane only.
-EOF
+echo "Compare the Avg RTT and loss at each destination. Expect a lower RTT for NEAR storage."
+echo "If either destination has no replies, the latency comparison is inconclusive."

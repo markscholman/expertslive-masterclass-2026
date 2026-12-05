@@ -19,10 +19,6 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-# Let native commands (dig/mtr) set $LASTEXITCODE without throwing — mirrors the
-# bash original's `|| true` tolerance on the mtr calls.
-$PSNativeCommandUseErrorActionPreference = $false
-
 function Write-Rule { Write-Host ('-' * 72) }
 
 Write-Host ''
@@ -32,10 +28,10 @@ Write-Rule
 foreach ($fqdn in @($Near, $Far)) {
   Write-Host "-> $fqdn"
   dig +noall +answer $fqdn
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   Write-Host ''
 }
-Write-Host 'Both resolve to PRIVATE IPs in the LOCAL private-endpoint subnet (10.20.2.x).'
-Write-Host "From DNS alone the two services look identical and equally 'local'."
+Write-Host "Check both A records against the PE subnet: 10.20.2.0/24 (simple) or 10.30.1.0/24 (cross-region)."
 Write-Host ''
 
 Write-Rule
@@ -43,23 +39,15 @@ Write-Host '  STEP 2 - Latency: mtr -T -P 443 (TCP SYN to the data plane)'
 Write-Rule
 Write-Host "-> NEAR storage ($Near)"
 mtr -T -P 443 -c 20 --report --no-dns $Near
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host ''
 Write-Host "-> FAR storage ($Far)"
 mtr -T -P 443 -c 20 --report --no-dns $Far
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host ''
 
 Write-Rule
-Write-Host '  THE REVEAL'
+Write-Host '  READ THE RESULTS'
 Write-Rule
-Write-Host @'
-Both Private Endpoints are local NICs in the SAME subnet, yet:
-  * NEAR storage answers in single-digit milliseconds.
-  * FAR  storage answers in ~200+ ms.
-
-If the PE were a network hop / proxy, BOTH would be local-fast.
-They are not. The PE only injected a /32 route + a DNS record.
-The TCP handshake actually round-trips to the storage account's
-REAL region over Microsoft's backbone.
-
-==> A Private Endpoint never carries data. It is control-plane only.
-'@
+Write-Host 'Compare the Avg RTT and loss at each destination. Expect a lower RTT for NEAR storage.'
+Write-Host 'If either destination has no replies, the latency comparison is inconclusive.'

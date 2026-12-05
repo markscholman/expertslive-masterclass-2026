@@ -55,6 +55,7 @@ esac
 
 # ---- Prereqs --------------------------------------------------------------
 command -v az >/dev/null || { echo "ERROR: Azure CLI (az) not found. Install it first." >&2; exit 1; }
+source "$(dirname "${BASH_SOURCE[0]}")/scripts/subscription.sh"
 az account show >/dev/null 2>&1 || { echo "ERROR: Not logged in. Run: az login" >&2; exit 1; }
 
 echo "Subscription: $(az account show --query name -o tsv)"
@@ -101,7 +102,7 @@ if [[ "$TOPOLOGY_LC" == "cross-region" ]]; then
 else
   if [[ "$BICEP_DEPLOY_FW" == "true" ]]; then
     echo "Deploying lab '$DEPLOY_NAME' WITH hub + Azure Firewall ($FIREWALL_TIER)."
-    echo "  (AzFW provisioning adds ~5-10 min and ~\$1.25/hr — Parts B & C enabled.)"
+    echo "  Firewall deployment and data-processing charges depend on the selected tier."
   else
     echo "Deploying lab '$DEPLOY_NAME' (Part A only; a few minutes; VPN-free design keeps this short)."
     echo "  (Re-run with DEPLOY_FIREWALL=1 to add the hub + firewall for Parts B & C.)"
@@ -162,7 +163,7 @@ if [[ "$TOPOLOGY_LC" == "cross-region" ]]; then
       -> backbone backs the PE straight to the $NEAR_REGION storage backend.
     FAR  ($FAR_REGION storage) should answer in ~200+ ms (PE-local, but the
       backend is genuinely $FAR_REGION away from the client).
-  The PE never carries data — it just hands the client an /32 + DNS record.
+  Compare destination replies with both private DNS answers.
 EOF
 fi
 

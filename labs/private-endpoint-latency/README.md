@@ -1,49 +1,17 @@
 # Lab 1: The Private Endpoint latency illusion
 
-In this lab you'll deploy two Azure Private Endpoints into the **same local subnet**,
-point them at storage accounts in **two different regions**, measure the latency to
-each, and watch one answer in single-digit milliseconds while the other takes
-~200+ ms — and you'll understand why a Private Endpoint can never be responsible for
-that difference.
-
-The lab has three parts you can run in order:
-
-- **Part A — the latency reveal** (cheap, default). Two local PEs, two regions, one
-  measurement. Pennies per hour.
-- **Part B — "your routes might be lying"** (opt-in firewall). A hub + Azure Firewall,
-  a UDR you try to use to redirect PE traffic, and what the effective route table
-  actually does.
-- **Part C — "the firewall is a proxy"** (opt-in firewall). An Azure Firewall
-  application rule terminates TLS, reads SNI, and does its own DNS — with consequences.
+Measure TCP latency from one Australian VM to two Blob storage accounts, one in Australia East
+and one in Germany West Central. Both names resolve into the same private-endpoint subnet.
+Part A compares endpoint placement, Part B redirects traffic with user-defined routes, and
+Part C tests whether the firewall can resolve the private Blob address.
 
 ---
 
 ## What you'll learn
 
-A Private Endpoint is **control plane only**. When you create one, Azure does exactly
-two things:
-
-1. Injects a `/32` route (next-hop = `InterfaceEndpoint`) into the NICs of every VM in
-   the PE's VNet and any **directly-peered** VNets.
-2. Registers an A-record in the linked `privatelink.*` Private DNS zone.
-
-That's it. There is **no appliance, no proxy, no hop**. The data plane is sourced
-straight from the client NIC onto Microsoft's backbone toward the *real* PaaS instance —
-wherever on Earth that instance actually lives. So **latency tracks the backing
-service's real region, not the PE's**. This lab proves it by putting both PEs in the
-same local subnet while their target storage accounts sit in two different regions: if
-the PE were carrying data, both would be equally fast; they aren't.
-
-By the end you'll be able to answer the three troubleshooting questions that matter for
-any Private Link path:
-
-- **What `/32` was injected, and what next-hop did it get?** (Part A, Part B)
-- **Is `RouteTableEnabled` set on the PE subnet?** (Part B — the only durable way to
-  force PE traffic through a hub firewall)
-- **Who's proxying?** (Part C — an Azure Firewall application rule is a TLS-terminating
-  proxy that does its own DNS, so the `privatelink.*` zone must be linked to its VNet)
-
----
+A private endpoint connects a private IP in your VNet to an approved service connection.
+This deployment also creates DNS zone groups and links. Read the DNS answers, the client NIC's
+effective routes and the application's response to understand what happened at each layer.
 
 ## Architecture / topology
 
@@ -67,7 +35,7 @@ any Private Link path:
 ```
 
 See [`private-endpoint-latency-diagram.svg`](./private-endpoint-latency-diagram.svg)
-for the slide-ready version (control plane vs data plane paths).
+for the slide-ready version (simple topology).
 
 ### Parts B/C — hub + Azure Firewall (opt-in, `DEPLOY_FIREWALL=1`)
 
@@ -90,7 +58,7 @@ for the firewall-path version (the route lie and the proxy).
 The default **simple topology** (`main.bicep`) keeps both PEs local to the client to
 keep deploy time short and cost low. An alternative **cross-region topology**
 (`main-cross-region.bicep`) puts both PE NICs in the *remote* region, which produces a
-more dramatic angle. Both prove the same thing.
+more dramatic angle. Both use the same two storage regions.
 
 | Topology | Setup | What you see |
 |---|---|---|
@@ -119,8 +87,7 @@ the same reveal with a fraction of the resources and deploy time.
 
 **macOS / bash note:** the deploy/cleanup and on-VM scripts are written for stock-macOS
 bash 3.2, so they run as-is on a Mac. On **Windows**, use the PowerShell 7 variants
-(`deploy.ps1` / `cleanup.ps1`); the Part B/C demo drivers are bash-only — run them via
-WSL or Git Bash (see [What you'll see](#what-youll-see--run-it-yourself)).
+(`deploy.ps1` / `cleanup.ps1`); native PowerShell drivers are included for Parts B/C (see [What you'll see](#what-youll-see--run-it-yourself)).
 
 ---
 
@@ -132,7 +99,7 @@ attendees never pay it. Approximate pay-as-you-go rates while the lab is up:
 
 | Resource | Qty | Rough cost |
 |---|---|---|
-| Client VM (Standard_B1s) | 1 | ~$0.012 / hr |
+| Client VM (Standard_B1s) | 1 | ~$0.0132 / hr |
 | Standard public IP (client) | 1 | ~$0.005 / hr |
 | Private endpoints | 2 | ~$0.01 / hr each + data processing |
 | Storage accounts (idle) | 2 | negligible |
@@ -141,7 +108,7 @@ attendees never pay it. Approximate pay-as-you-go rates while the lab is up:
 | Standard public IP (firewall) *(Parts B/C only)* | 1 | ~$0.005 / hr |
 
 So **Part A alone is a few cents to a couple of dollars**. With the firewall on for
-Parts B/C, budget **~$1.25/hr**. Run [cleanup](#cleanup) promptly afterward so the
+Parts B/C, the December 2026 Australia East retail deployment meters were **$1.25/hour Standard** and **$1.75/hour Premium**, plus data and supporting resources. Run [cleanup](#cleanup) promptly afterward so the
 firewall, PEs, and public IPs stop billing.
 
 > The firewall tier defaults to `Standard`. `Premium` (`FIREWALL_TIER=Premium`) costs
@@ -150,6 +117,14 @@ firewall, PEs, and public IPs stop billing.
 ---
 
 ## Deploy
+
+Set `AZURE_SUBSCRIPTION_ID` to the intended subscription ID before starting. The deploy,
+routing and cleanup drivers pin the subscription at startup. Keep the same value and
+resource group for every command in the rehearsal. Part C requires Python 3.8+ on your
+workstation, the Azure CLI firewall extension, and permissions for private container creation
+and the storage account's `listServiceSas` action. It creates a private probe container in
+the near account and requests short-lived, list-only access to that container.
+
 
 From this lab directory. The deploy script checks prereqs, generates an SSH key if
 needed, detects your public IP for the SSH NSG rule, creates the resource group, runs
@@ -272,7 +247,7 @@ parameters (or the same env vars).
 
 The deploy output gives you the `CLIENT_IP`, `NEAR_FQDN`, and `FAR_FQDN` you'll plug in
 below. `lab-on-vm.sh` runs **on the Linux client VM** (always bash); the from-laptop
-Part B/C scripts are **bash** — on Windows run them via WSL or Git Bash.
+Parts B/C include both Bash and PowerShell drivers.
 
 ### Part A — the latency reveal
 
@@ -284,27 +259,21 @@ ssh azureuser@<CLIENT_IP> 'sudo lab-on-vm.sh <NEAR_FQDN> <FAR_FQDN>'
 ```
 
 **Step 1 — watch DNS.** The script runs `dig` against both blob FQDNs. **Both** resolve
-to private IPs in the *same local subnet* (`10.20.2.x`). From DNS alone the two services
-look identical and equally "local."
+to addresses in the same private-endpoint subnet. Check for `10.20.2.x` in the simple
+topology or `10.30.1.x` in the cross-region topology.
 
 **Step 2 — watch latency.** The script runs `mtr -T -P 443 -c 20 --report` against each
 FQDN — a TCP SYN to port 443, exactly what a real TLS data-plane connection opens with.
-Expected shape:
+In the December 2026 rehearsal, all 20 destination probes answered in each case.
 
-```
--> NEAR storage (Region A)        last hop  ~2–6 ms
--> FAR  storage (Region B)        last hop  ~230–260 ms
-```
+| Endpoint placement | Australian storage mean RTT | German storage mean RTT |
+|---|---:|---:|
+| Simple, both endpoints in Australia East | 1.4 ms | 256.4 ms |
+| Cross-region, both endpoints in Germany West Central | 2.3 ms | 267.0 ms |
 
-**The result.** Two PEs, same subnet, same DNS zone, both "local" — yet one is ~50–100×
-slower. The only difference is the storage account's real region, so the PE is **not**
-on the data path. It only injected a route and a DNS record; the TCP handshake
-round-trips all the way to the storage account's true region over Microsoft's backbone.
-
-> **Why are middle hops blank / `???` in the far trace?** Microsoft's backbone doesn't
-> return TTL-exceeded for those hops — you literally cannot see them. That's part of the
-> point: the PE is invisible as a hop, and so is the backbone. Only the final handshake
-> RTT is meaningful.
+The ordering followed the storage region in both runs. These are sample measurements.
+A silent intermediate hop gives no hop identity. If either destination has no replies,
+the comparison is inconclusive.
 
 ### Part B — "your routes might be lying" (firewall, opt-in)
 
@@ -316,56 +285,29 @@ RG=rg-pe-latency-lab CLIENT_IP=<CLIENT_IP> ADMIN_USER=azureuser \
   ./scripts/part-b-routes.sh
 ```
 
-> On Windows: set the same values as `$env:` variables and run
-> `bash ./scripts/part-b-routes.sh` from WSL or Git Bash.
+> On Windows / PowerShell 7+: run the native port instead —
+> `./scripts/part-b-routes.ps1 -ClientIp <CLIENT_IP> -Rg rg-pe-latency-lab`
+> (the same `$env:` variables also work). Or use `bash ./scripts/part-b-routes.sh`
+> from WSL or Git Bash.
 
 **Step 1 — read the truth.** `az network nic show-effective-route-table -n nic-client`
-shows the injected `/32` `InterfaceEndpoint` routes, one per PE. These are
-SDN-programmed per-NIC; they never appear on a gateway/vHub route table.
+shows the injected `/32` `InterfaceEndpoint` routes, one per PE. Check the **Source** and **State** columns as the script changes the routes.
 
-**Step 2 — try to redirect with a legacy `/32` UDR.** The script associates the empty
-`rt-client-to-fw` route table to the client subnet, adds a `/32` UDR per PE IP with
-next-hop = the firewall (`VirtualAppliance`), then re-reads effective routes and
-traceroutes to a PE over TCP/443. You'll see both routes present:
+| Client route configuration | Effective routes in the rehearsal | Far mean RTT, Standard / Premium |
+|---|---|---|
+| Before association | Two active system endpoint /32s | 265.3 / 255.2 ms |
+| User /32 for each endpoint | User /32s active via 10.30.0.4, system /32s invalid | 1.6 / 2.1 ms |
+| PE subnet policy `RouteTableEnabled`, one 10.20.2.0/24 UDR | User /24 active via the firewall, system /32s invalid | 2.1 / 2.1 ms |
 
-```
-AddressPrefix    NextHopIpAddress    NextHopType
-10.20.2.4/32     10.30.0.x           VirtualAppliance     # your UDR
-10.20.2.4/32     -                   InterfaceEndpoint    # the PE's injected route
-```
+Both routed states returned a local TCP response while HTTPS failed with the empty firewall
+policy. The traces showed the PE address. Read the effective next hop alongside the probe.
+This topology contains no VPN gateway or vHub. Virtual WAN can show PE /32s in hub effective routes.
+[Microsoft's hub-and-spoke routing guidance](https://learn.microsoft.com/en-us/azure/architecture/networking/guide/private-link-hub-spoke-network)
 
-> **Honest caveat (environment-dependent).** Whether your legacy `/32` UDR wins or the
-> injected PE `/32` silently bypasses the firewall depends on the topology. The
-> documented "PE `/32` silently wins over a `/32` UDR" failure mode reliably reproduces
-> only **inside the GatewaySubnet of an active/active VPN gateway** — and *this lab has
-> no VPN gateway*, so on a live run the UDR is usually honored here. **Judge by latency,
-> not hop count:** Azure Firewall does not decrement TTL, so traceroute always shows the
-> PE as the single visible hop either way. If the FAR-PE latency collapses from Part A's
-> ~250 ms to a few ms, the firewall is in path. (See the `// VERIFY-IN-TEST:` notes in
-> `scripts/part-b-routes.sh`.)
-
-**Step 3 — the durable fix.** The script enables Private Endpoint network policies on
-the PE subnet and swaps the per-PE `/32` UDRs for one summary `/24` UDR:
-
-```bash
-az network vnet subnet update -n snet-pe --vnet-name vnet-pelab -g $RG \
-  --ple-network-policies RouteTableEnabled
-# then a single summary UDR for the whole PE subnet:
-#   10.20.2.0/24  ->  VirtualAppliance  10.30.0.x
-```
-
-Re-read effective routes and traceroute again — the FAR-PE latency drops to single-digit
-ms (the firewall is now terminating the TCP locally). `RouteTableEnabled` + a summary
-UDR is the GA-supported, durable pattern any time you need PE traffic inspected by a hub
-firewall.
-
-> **Why does the wrong UDR prefix break it?** A `/8` UDR like `10.0.0.0/8 -> firewall`
-> is *less* specific than the VNet `/24` peering route, so the `/32` PE routes get
-> re-plumbed and bypass the firewall anyway. The UDR must be the **most specific** match
-> for the PE prefix.
->
-> **Why are there two firewall IPs in the traceroute?** Azure Firewall is multi-instance
-> under the covers; `10.30.0.x` / `.y` are the actual AzFW data-plane VMs (≥2, scales).
+The PE VNet here is **10.20.0.0/16**. A Standard rehearsal with a **10.0.0.0/8** UDR left
+both endpoint /32s active and returned a 270.0 ms far RTT. With route policies enabled, use a
+matching prefix at least as specific as the PE VNet address space.
+[Private endpoint network policies](https://learn.microsoft.com/en-us/azure/private-link/disable-private-endpoint-network-policy)
 
 ### Part C — "the firewall is a proxy" (stretch, opt-in)
 
@@ -377,55 +319,32 @@ RG=rg-pe-latency-lab CLIENT_IP=<CLIENT_IP> ADMIN_USER=azureuser \
   ./scripts/part-c-firewall.sh
 ```
 
-> On Windows: set the same values as `$env:` variables and run
-> `bash ./scripts/part-c-firewall.sh` from WSL or Git Bash.
+> On Windows / PowerShell 7+: run the native port instead —
+> `./scripts/part-c-firewall.ps1 -Rg rg-pe-latency-lab -ClientIp <CLIENT_IP> -FarFqdn <FAR_FQDN> -NearFqdn <NEAR_FQDN>`
+> (the same `$env:` variables also work). Or use `bash ./scripts/part-c-firewall.sh`
+> from WSL or Git Bash.
 
-An Azure Firewall **application rule is a TLS-terminating proxy**, not an L4 filter. AzFW
-terminates the client TCP/TLS, **reads the SNI**, does its **own DNS lookup**, then opens
-a fresh connection onward. Two consequences fall out of that.
+Part C uses the same near account, container and operation throughout. Run Part B first.
+The driver allows the two Blob FQDNs over HTTPS from the client subnet, using the existing
+firewall policy. It lists the private probe container from the VM using normal DNS.
 
-**Step 1 — add the app rule.** The script adds an application rule allowing the blob
-FQDN(s) to the (shipped-empty) rule-collection group `pelab-app-rules` on
-`azfwpolicy-pelab`.
+| Hub private DNS link | Expected authenticated container listing |
+|---|---|
+| Present, before the change | HTTP 200 |
+| Removed, spoke link still present | HTTP 403 with Storage error `AuthorizationFailure` |
+| Restored | HTTP 200 |
 
-**Step 2 — the DNS-zone-link dependency (watch this).** The script **deletes** the
-`privatelink.blob.core.windows.net` link to the hub VNet and `curl`s the NEAR blob — it
-**fails**, because AzFW resolved the *public* storage IP and the accounts have
-`publicNetworkAccess=Disabled`. Then it **re-creates** the link and `curl`s the FAR blob,
-which returns a storage-level `4xx` (auth, not network) — proof the TLS handshake
-completed *through* the firewall to the PE. (The script uses a different FQDN for each
-state so AzFW's per-FQDN DNS cache works with it, no 5-minute cache-expiry wait.)
+The driver retries while DNS converges and restores the hub link on failure during the
+missing-link test. If the process is forcibly terminated while the link is absent, re-create
+the registration-disabled link to `vnet-hub` before rerunning. The control was verified on
+Standard and Premium. An anonymous request to the Blob root returned HTTP 400 in both states.
 
-> A `4xx` here is the storage account rejecting an anonymous request — the *application*
-> talking, which means the *network path* succeeded. A network failure looks like a
-> timeout / connection-refused, not an HTTP status.
-
-**Step 3 — the impossible latency.** `mtr -T -P 443` to the **far-region** blob FQDN
-through the app rule:
-
-```
-mtr -T -P 443 stXXXXfar.blob.core.windows.net
-1.  10.20.2.x   ~1–5 ms     <- the PE IP, but ANSWERED by AzFW (~5 ms RTT)
-```
-
-In Part A this exact FQDN measured ~250+ ms (real region distance). Through the AzFW
-application rule it measures single-digit ms — physically impossible to the far region
-unless something *local* is answering the TCP. The firewall is: it terminated the
-connection, so it's the real TCP endpoint (and it doesn't decrement TTL, so it isn't a
-visible hop). The destination IP in the client packet is irrelevant; the SNI is
-everything.
-
-> **Could you point the client at a bogus IP and it still works?** Yes — AzFW proxies on
-> SNI, so `curl --resolve store.blob...:443:<any-routable-IP-that-reaches-AzFW>` works.
-> (IDPS on Premium treats SNI/IP mismatch as a violation, so this trick is
-> Standard-SKU-without-IDPS only; for production proxying use the AzFW Explicit Proxy
-> feature.)
->
-> **Do you need SNAT?** For Storage from a same-VNet client, generally no; Azure SQL is
-> the canonical service that *does* need AzFW SNAT for same-VNet flows. Out of scope
-> here, but worth flagging.
-
----
+The final TCP/443 probe to far storage averaged **2.0 ms** on each tier. It was already fast
+before HTTPS was allowed. A TCP SYN carries no SNI. The HTTPS application rule matches SNI
+with `terminateTLS=false`. TLS decryption requires separate Premium inspection configuration.
+The hub link supplies private DNS in this topology. A custom resolver can also provide it.
+[Firewall rule processing](https://learn.microsoft.com/en-us/azure/firewall/rule-processing) ·
+[TLS inspection](https://learn.microsoft.com/en-us/azure/firewall/premium-features)
 
 ## Cleanup
 
@@ -439,7 +358,7 @@ firewall, PEs, and public IPs stop billing.
 ```bash
 RG=rg-pe-latency-lab ./cleanup.sh      # prompts; type the RG name to confirm
 # or, scripted (skip the prompt):
-CONFIRM=1 ./cleanup.sh
+RG=rg-pe-latency-lab CONFIRM=1 ./cleanup.sh
 ```
 </details>
 
@@ -462,30 +381,6 @@ it.
 
 ---
 
-## How it works under the hood
-
-**The control-plane / data-plane split.** A Private Endpoint is two control-plane
-artifacts: a `/32` `InterfaceEndpoint` route the SDN programs into every NIC in the
-PE's VNet and any directly-peered VNet, plus an A-record in the linked `privatelink.*`
-zone. Neither is a network hop. Once the client has the private IP (DNS) and a route to
-it (the `/32`), its packets ride Microsoft's backbone directly to the PaaS service's
-real region. The PE region only affects where the *NIC* lives, not where the *data* goes
-— which is why a local PE in front of far storage is slow, and a remote PE in front of
-near storage is fast (the cross-region topology).
-
-**Why a `/32` UDR can't be trusted to redirect PE traffic (Part B).** The injected PE
-route is SDN-programmed, not a UDR and not BGP. A per-subnet `/32` UDR you'd expect to
-override it doesn't reliably win in every topology — the documented silent-bypass case
-lives in the GatewaySubnet of an active/active VPN gateway. The supported, durable fix
-is Private Endpoint network policies (`--ple-network-policies RouteTableEnabled`) on the
-PE subnet plus a single summary UDR for the PE prefix.
-
-**Why an AzFW application rule is a proxy (Part C).** Application rules make AzFW
-terminate TCP/TLS, read the SNI, and do its **own** DNS lookup before opening a fresh
-connection onward. So the `privatelink.*` zone must be linked to the firewall's VNet —
-forget it and AzFW resolves the public IP and walks past your private endpoint. And
-because AzFW is the real TCP endpoint, latency to a far region collapses to ~local.
-
 ### Files in this lab
 
 | File | Purpose |
@@ -496,9 +391,9 @@ because AzFW is the real TCP endpoint, latency to a far region collapses to ~loc
 | `cloud-init.yaml` | Bootstraps the VM: installs `mtr` / `dig` / `traceroute` / `curl`, drops the reveal script at `/usr/local/bin/lab-on-vm.sh`. |
 | `deploy.sh` / `deploy.ps1` | az-CLI wrapper: prereqs, IP detection, SSH key, deploy (honors `DEPLOY_FIREWALL=1`), prints next steps for Parts A/B/C. |
 | `cleanup.sh` / `cleanup.ps1` | Deletes the whole resource group (firewall included). |
-| `scripts/lab-on-vm.sh` | Part A: readable copy of the on-VM latency reveal script (runs on the client VM). |
-| `scripts/part-b-routes.sh` | Part B: "your routes might be lying" — effective routes, legacy `/32` UDR, then `RouteTableEnabled` + summary UDR. Runs from your machine. |
-| `scripts/part-c-firewall.sh` | Part C: "the firewall is a proxy" — AzFW app rule, DNS-zone-link dependency, impossible-latency `mtr`. Runs from your machine. |
+| `scripts/lab-on-vm.sh` / `.ps1` | Part A: readable copy of the on-VM latency reveal script (runs on the client VM). |
+| `scripts/part-b-routes.sh` / `.ps1` | Part B: "your routes might be lying" — effective routes, legacy `/32` UDR, then `RouteTableEnabled` + summary UDR. Runs from your machine. |
+| `scripts/part-c-firewall.sh` / `.ps1` | Part C: DNS-link removal and restoration, signed Blob listing, and far TCP RTT. Both invoke `part-c-firewall.py`. Runs from your machine. |
 | `private-endpoint-latency-diagram.svg` | Part A slide diagram (control-vs-data-plane). |
 | `private-endpoint-firewall-diagram.svg` | Parts B/C slide diagram (hub + firewall path, the route lie, the proxy). |
 
@@ -520,20 +415,15 @@ explicitly: `ALLOWED_CIDR=x.x.x.x/32 ./deploy.sh` (bash) or
 public IP changed (e.g. you moved networks), re-deploy or update the NSG rule /
 `ALLOWED_CIDR`.
 
-**Q: Doesn't the docs say to co-locate the PE with the origin for latency?**
-**A:** That Azure Front Door guidance is about **control-plane resiliency**, not
-data-plane latency — PE region has zero effect on data-plane RTT. This lab demonstrates
-exactly that.
+**Q: Does the same result apply to Front Door Premium?**
+Azure Front Door has its own Private Link path. Microsoft recommends choosing a region
+near the origin to reduce the latency of additional inter-region hops.
+[Front Door Private Link](https://learn.microsoft.com/en-us/azure/frontdoor/private-link)
 
-**Q: What if I add a UDR to force PE traffic through a firewall?**
-**A:** That's Part B. A legacy `/32` UDR doesn't reliably beat the injected PE `/32` in
-every topology; the durable fix is `RouteTableEnabled` on the PE subnet + a summary UDR.
-See the honest caveat in [Part B](#part-b--your-routes-might-be-lying-firewall-opt-in).
-
-**Q: Part C `curl` returns HTTP 400/403/409 — is that a failure?**
-**A:** No — that's a storage-level (auth) response, which means the network path through
-the firewall to the PE succeeded. A real network failure is a timeout /
-connection-refused, not an HTTP status.
+**Q: Does single-digit TCP RTT confirm the firewall allowed HTTPS?**
+Use the authenticated container listing and its Storage error code. Azure Firewall can answer
+a TCP probe even when the policy denies the application request.
+[Azure Firewall FAQ](https://learn.microsoft.com/en-us/azure/firewall/firewall-faq)
 
 **Q: Parts B/C say the firewall wasn't found.**
 **A:** You deployed Part A only. Re-deploy with `DEPLOY_FIREWALL=1` (bash) /
