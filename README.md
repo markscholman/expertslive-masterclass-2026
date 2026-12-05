@@ -38,9 +38,10 @@ agent runs end-to-end while the same name lookups fail from outside. That gap
 
 ## Prerequisites
 
-- An Azure subscription with Contributor access
-- Azure CLI (`az`) logged in (`az login`) with Bicep (`az bicep`)
-- `bash` (macOS / Linux) or PowerShell 7 (Windows), plus the per-lab tools noted in each lab's README (e.g. `kubectl`, `helm`)
+- Use the workshop subscription and confirm its name with `az account show --query name -o tsv`. Lab 2 also creates role assignments. The organizer must provide resource creation and role-assignment permissions at the scopes listed in each lab.
+- Install Azure CLI, run `az bicep install`, and check `az bicep version`. Lab 1 uses an OpenSSH client and Python 3 for Part C. The APIM policy helper also uses Python 3.
+- Use Bash on macOS/Linux or PowerShell 7 on Windows. The Kubernetes lab needs `kubectl` and Helm. On Windows, use Git Bash or WSL for the two blue/green demo scripts and check that `kubectl version --client` works in that shell. AKS pulls the container images directly.
+- On macOS, Homebrew users can install the CLI dependencies with `brew install azure-cli python kubernetes-cli helm@3 gettext`. For each workshop terminal, run `export PATH="$(brew --prefix helm@3)/bin:$(brew --prefix gettext)/bin:$PATH"`, then check `helm version --short` and `envsubst --version`.
 
 ## Running a lab
 

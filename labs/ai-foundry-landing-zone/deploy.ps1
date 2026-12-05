@@ -53,6 +53,8 @@ Write-Host "Subscription: $(Invoke-AzOut account show --query name -o tsv)"
 if (-not (Test-Path $SshKey)) {
   Write-Host "No SSH public key at $SshKey — generating a new key pair..."
   $priv = $SshKey -replace '\.pub$',''
+  $keyDirectory = Split-Path -Parent $SshKey
+  if ($keyDirectory) { New-Item -ItemType Directory -Force -Path $keyDirectory | Out-Null }
   & ssh-keygen -t rsa -b 4096 -f $priv -N '' -q
   if ($LASTEXITCODE -ne 0) { Write-Error "ssh-keygen failed. On Windows, enable the OpenSSH Client optional feature."; exit 1 }
 }

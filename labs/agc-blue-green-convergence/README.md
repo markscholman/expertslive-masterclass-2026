@@ -66,7 +66,10 @@ slide-ready version.
 > them first:
 >
 > ```bash
-> brew install helm gettext
+> brew install helm@3 gettext
+> export PATH="$(brew --prefix helm@3)/bin:$(brew --prefix gettext)/bin:$PATH"
+> helm version --short
+> envsubst --version
 > ```
 >
 > `deploy.sh` halts with a clear error if either is missing. (If you prefer
