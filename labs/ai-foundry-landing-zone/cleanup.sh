@@ -11,7 +11,7 @@
 #    "Before deleting the virtual network, delete AND PURGE your Foundry resource."
 #
 #  So this script:
-#    1. deletes the Foundry account (soft delete)
+#    1. deletes the nested projects, then the Foundry account (soft delete)
 #    2. PURGES it (removes the soft-deleted resource, releasing the SAL)
 #    3. only THEN deletes the resource group (VNet, firewall, PEs, data, etc.)
 #
@@ -30,10 +30,12 @@ RG="${RG:-rg-ai-foundry-lz-lab}"
 command -v az >/dev/null || { echo "ERROR: Azure CLI (az) not found." >&2; exit 1; }
 az account show >/dev/null 2>&1 || { echo "ERROR: Not logged in. Run: az login" >&2; exit 1; }
 
-if ! az group show -n "$RG" >/dev/null 2>&1; then
-  echo "Resource group '$RG' does not exist — nothing to delete."
+exists="$(az group exists -n "$RG")"
+if [[ "$exists" == false ]]; then
+  echo "Group '$RG' is already absent."
   exit 0
 fi
+[[ "$exists" == true ]] || { echo "Could not verify '$RG'." >&2; exit 1; }
 
 echo "This will DELETE + PURGE the Foundry resource, then delete resource group: $RG"
 az resource list -g "$RG" --query "[].{name:name, type:type}" -o table || true
@@ -46,35 +48,34 @@ fi
 # ---- 1) Find the Foundry (Cognitive Services AIServices) account(s) -------
 # Use a while-read loop instead of `mapfile` (bash 3.2 on stock macOS lacks it).
 echo "Locating Foundry account(s) in '$RG'..."
-FOUNDRY_ACCTS=()
-while IFS= read -r line; do FOUNDRY_ACCTS+=("$line"); done < <(az cognitiveservices account list -g "$RG" \
-  --query "[?kind=='AIServices'].name" -o tsv 2>/dev/null || true)
-
-if [[ ${#FOUNDRY_ACCTS[@]} -eq 0 ]]; then
-  echo "  (no AIServices account found — maybe already removed; continuing to RG delete.)"
-fi
-
-# ---- 2) Delete + PURGE each Foundry account (releases the subnet SAL) ------
-# Use the `${arr[@]+...}` guard so an empty array doesn't trip `set -u` (bash 3.2
-# treats expansion of an empty array as "unbound variable").
-for acct in ${FOUNDRY_ACCTS[@]+"${FOUNDRY_ACCTS[@]}"}; do
-  [[ -z "$acct" ]] && continue
-  LOC="$(az cognitiveservices account show -g "$RG" -n "$acct" --query location -o tsv 2>/dev/null || echo '')"
+accounts="$(az cognitiveservices account list -g "$RG" --query "[?kind=='AIServices'].[name,location]" -o tsv)"
+while IFS=$'\t' read -r acct LOC; do
+  [[ -n "$acct" ]] || continue
+  projects="$(az cognitiveservices account project list -g "$RG" -n "$acct" --query '[].name' -o tsv)"
+  while IFS= read -r project; do
+    [[ -n "$project" ]] || continue
+    project="${project##*/}"
+    echo "Deleting project '$project' from '$acct'..."
+    az cognitiveservices account project delete -g "$RG" -n "$acct" --project-name "$project" -o none
+  done <<< "$projects"
   echo "Deleting Foundry account '$acct' (soft delete)..."
-  az cognitiveservices account delete -g "$RG" -n "$acct" -o none || true
+  az cognitiveservices account delete -g "$RG" -n "$acct" -o none
 
   echo "Purging Foundry account '$acct' (removes the soft-deleted copy + its subnet SAL)..."
   # Purge requires the original location; retry a few times since the soft-deleted
   # record can take a moment to become purgeable.
+  purged=false
   for attempt in 1 2 3 4 5 6; do
     if az cognitiveservices account purge -g "$RG" -n "$acct" -l "$LOC" -o none 2>/dev/null; then
+      purged=true
       echo "  purged '$acct'."
       break
     fi
     echo "  (not purgeable yet — retrying in 15s, attempt $attempt/6)"
     sleep 15
   done
-done
+  [[ "$purged" == true ]] || { echo "Purge failed for $acct in $RG" >&2; exit 1; }
+done <<< "$accounts"
 
 # Recover a previous interrupted teardown using only this group's deleted accounts.
 deleted="$(az cognitiveservices account list-deleted --query '[].[id,location,name]' -o tsv)"

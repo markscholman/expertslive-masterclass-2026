@@ -97,15 +97,13 @@ These are baked into the Bicep and are the heart of the lab. All from the
   hostnames): `privatelink.cognitiveservices.azure.com`,
   `privatelink.openai.azure.com`, `privatelink.services.ai.azure.com`. Plus
   `privatelink.search.windows.net`, `privatelink.documents.azure.com`,
-  `privatelink.blob.core.windows.net`. Custom DNS? Conditional-forward each public
-  zone to the Azure DNS virtual server **168.63.129.16**.
+  `privatelink.blob.core.windows.net`. With custom DNS, forward the public service zones to a resolver in a VNet linked to the private zones. An Azure-hosted DNS forwarder in that VNet can query **168.63.129.16**.
 - **PEs are NOT auto-created.** Private endpoints to **AI Search, Storage, and
   Cosmos DB are not created** when you deploy Foundry — you create them yourself
   (this lab does, in `modules/privateendpoints.bicep`). This is the gotcha the demo
   makes you feel.
 - **No TLS inspection on egress.** Allow-list the Container Apps managed-identity
-  FQDNs **or** the `AzureActiveDirectory` service tag. **Verify no TLS inspection**
-  adds a self-signed cert — it breaks auth (cert pinning).
+  FQDNs **or** the `AzureActiveDirectory` service tag. Keep TLS inspection disabled for these endpoints so the client sees the service certificate.
 - **Region colocation.** The **Foundry account must be in the same region as the
   VNet.** Storage/Search/Cosmos may live elsewhere (cross-region adds
   data-transfer cost; this lab colocates them).
@@ -120,11 +118,11 @@ These are baked into the Bicep and are the heart of the lab. All from the
 
 | Pillar | How this landing zone earns it |
 |---|---|
-| **Security** | Public access **Disabled** on Foundry + all three data resources; identity-only (`disableLocalAuth`); no public egress; single audited egress chokepoint (Azure Firewall) with an allowlist and **no TLS inspection**; private endpoints + private DNS so names resolve only inside the VNet. |
+| **Security** | Public access **Disabled** on Foundry + all three data resources; identity-only (`disableLocalAuth`); the agent subnet routes its default traffic through Azure Firewall with an allowlist and **no TLS inspection**. Linked private DNS zones return private endpoint addresses to VNet clients. |
 | **Reliability** | Hub/spoke isolates the platform blast radius from the workload; forced-tunnel UDR means a misconfigured spoke can't silently bypass egress control; BYO data stores are first-class resources you can back up and SLA independently. |
 | **Cost** | Data resources colocated with Foundry to avoid cross-region data-transfer charges; `Standard_B2s` jump box; firewall is the cost driver (see the cost table). Cross-region BYO data is *possible* but billed — the lab calls out the trade-off. |
 | **Operational excellence** | Everything is declarative Bicep modules (hub/spoke/data/foundry/dns/PE) so the environment is reproducible and reviewable; Bastion + jump box give a clean, auditable "inside the VNet" operations path; firewall logs make egress observable. |
-| **Performance efficiency** | Private endpoints keep the agent's data-plane traffic on Microsoft's backbone, no public hairpin; agent compute sits in the same VNet as its data; recall from Lab 1 that **PE region ≠ latency** — colocation here is for cost/compliance, the backbone handles the path. |
+| **Performance efficiency** | The agent subnet reaches private endpoints in the spoke. Lab 1 measured TCP latency to Storage. This exercise measures agent availability and does not benchmark model latency. |
 
 ---
 
@@ -350,7 +348,7 @@ az deployment group create -g "$RG" -n restore-private-endpoints \
 rm "$params_file"
 ```
 
-Repeat the DNS check and agent run after restoration.
+Repeat the DNS check and agent run after restoration. In rehearsal, Cosmos resolved to `192.168.1.7` again and a fresh run completed.
 
 ### 4. Run an agent end to end, from inside the VNet
 
@@ -390,9 +388,8 @@ inspection. A configured rule alone does not establish that an agent call hit it
 > (`Microsoft.App/environments`). While the Foundry resource exists — *including in
 > its soft-deleted state* — that SAL blocks deletion of the subnet and therefore the
 > spoke VNet (*"Subnet requires ... delegation(s) [Microsoft.App/environments] to
-> reference service association link .../legionservicelink."*). A plain
-> `az group delete` will **hang on the VNet**. The cleanup scripts do the right thing
-> in three steps: **(1) delete the Foundry account** (soft delete), **(2) purge the
+> reference service association link .../legionservicelink."*). A group deletion can stall on this dependency. The cleanup scripts do the right thing
+> in three steps: **(1) delete its projects, then the Foundry account** (soft delete), **(2) purge the
 > soft-deleted account** (releases the SAL), then **(3) delete the resource group**.
 
 <details open>
@@ -434,7 +431,7 @@ outputs `deploy.sh` reads.
 | `modules/hub.bicep` | Hub VNet, Azure Firewall + Policy (egress allowlist, **no TLS inspection** — SNI/FQDN match only), Bastion, jump VM. |
 | `modules/spoke.bicep` | Spoke VNet: agent subnet **delegated to `Microsoft.App/environments`** + PE subnet; route table forcing `0.0.0.0/0` to the hub firewall. |
 | `modules/data.bicep` | BYO Storage + AI Search + Cosmos DB, all **public access Disabled**, identity-only. |
-| `modules/foundry.bicep` | Foundry account (AIServices) + project + gpt-4o + connections + capability host + **network injection**. **Version-sensitive — `VERIFY-IN-TEST`.** |
+| `modules/foundry.bicep` | Foundry account (AIServices), project, chat model, connections and network injection. The project capability host is defined in `modules/agent-host.bicep`. **Version-sensitive — `VERIFY-IN-TEST`.** |
 | `modules/agent-host.bicep` | Configures the project capability host and its Cosmos runtime access after private endpoints exist. |
 | `modules/privatedns.bicep` | The six `privatelink.*` zones, linked to **both** hub and spoke. |
 | `modules/privateendpoints.bicep` | Explicit PEs for Foundry/Search/Storage/Cosmos (**not auto-created**) + DNS zone groups. |
@@ -461,27 +458,25 @@ under the hood). ACA consumes addresses for its infrastructure; Microsoft recomm
 subnet.
 
 **Q: Can't I just put a PE on Foundry and call it private?**
-A: No — that covers the model/account control plane. The agent still needs to reach
+A: No — that provides private access to the Foundry account’s data-plane endpoints. The agent still needs to reach
 **Search, Storage, and Cosmos privately**, each with its own PE. That's the whole
 point of step 3, and PEs to those three are **not** auto-created with Foundry.
 
 **Q: Why not just use a service endpoint instead of all these private endpoints?**
-A: Service endpoints keep traffic on the backbone but still resolve to public IPs and
-apply at the subnet level. Private endpoints give the dependency a **private IP inside
-your VNet** with private DNS — which is what lets you prove there's no public path,
-and what lets the UDR-to-firewall design blackhole anything that isn't private.
+A: With a private endpoint, a linked VNet resolves the service name to a private IP.
+The lab also disables public network access on each data service. Compare the same
+authenticated request over the private and public addresses to verify the access restriction.
 
-**Q: Why no TLS inspection — isn't that less secure?**
-A: TLS inspection presents a self-signed cert; the agent/Entra auth pins certs and
-breaks. MS Learn says explicitly: verify no TLS inspection. You still get FQDN-level
-egress control (SNI match) without decrypting the payload.
+**Q: Why is TLS inspection disabled?**
+A: The lab allows the required HTTPS destinations while preserving end-to-end TLS for
+the managed service. Use the firewall application-rule logs to check the destination
+and the TLS inspection flag.
 
-**Q: My agent run just hangs / times out — what's wrong?**
-A: Almost always a **missing private endpoint or DNS zone link** for a BYO dependency
-(step 3). Because `0.0.0.0/0` is routed to the firewall with no public route out, a
-call with no private path is blackholed rather than failing fast. Confirm with
-`check-private-dns.sh` that every dependency FQDN resolves to a `192.168.1.x` address
-from the jump box.
+**Q: My agent run fails or times out. Where should I look?**
+A: Record the service error and run `check-private-dns.sh` from the jump box. Each
+dependency should resolve to a `192.168.1.x` address. Check the endpoint, its DNS
+zone group and the VNet link for any public answer. Removing the Cosmos endpoint
+in rehearsal produced an explicit downstream error during agent creation.
 
 **Q: The deploy failed during the capability-host / model / Cosmos step.**
 A: This is the transient class the region probe **can't** catch — regional
@@ -490,13 +485,14 @@ capacity-host provisioning, `ServiceUnavailable` on Cosmos (AZ),
 availability check but fails at deploy time. Retry, lower `MODEL_CAPACITY`, or pick
 another region via `FOUNDRY_REGIONS` (or `SKIP_REGION_PROBE=1 LOCATION=...`).
 
-**Q: Why is the latency to the model not affected by the PE region?**
-A: Callback to Lab 1 — a PE is a control-plane shim; the data plane rides Microsoft's
-backbone to the real service. Colocation here is for **cost/compliance**, not latency.
+**Q: What can I infer about latency from this lab?**
+A: The agent run verifies that the services work together. Measuring model latency
+across regions would require a separate comparison that controls for the deployment,
+request and network path.
 
 **Q: Cleanup is hanging on the spoke VNet delete.**
 A: That's the service-association-link on the delegated subnet. Use the provided
-`cleanup.sh` / `cleanup.ps1`, which delete → purge the Foundry account → then delete
+`cleanup.sh` / `cleanup.ps1`, which delete the projects → delete and purge the Foundry account → then delete
 the RG. A plain `az group delete` will not release the SAL.
 
 ---
