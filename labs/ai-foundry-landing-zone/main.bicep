@@ -174,6 +174,7 @@ module foundry 'modules/foundry.bicep' = {
     location: location
     foundryName: foundryName
     projectName: projectName
+    jumpPrincipalId: hub.outputs.jumpPrincipalId
     agentSubnetId: spoke.outputs.agentSubnetId
     modelName: modelName
     modelVersion: modelVersion
@@ -208,6 +209,18 @@ module privateEndpoints 'modules/privateendpoints.bicep' = {
     dnsZoneCosmosId: privatedns.outputs.zoneCosmosId
     dnsZoneBlobId: privatedns.outputs.zoneBlobId
   }
+}
+
+// Configure the project runtime after the private endpoints and project roles exist.
+module agentHost 'modules/agent-host.bicep' = {
+  name: 'agentHost'
+  params: {
+    accountName: foundry.outputs.foundryAccountName
+    projectName: projectName
+    projectPrincipalId: foundry.outputs.projectPrincipalId
+    cosmosName: data.outputs.cosmosDbName
+  }
+  dependsOn: [ privateEndpoints ]
 }
 
 // ---- Outputs (consumed by deploy.sh) -------------------------------------

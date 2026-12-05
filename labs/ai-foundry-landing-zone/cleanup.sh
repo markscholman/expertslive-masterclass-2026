@@ -76,17 +76,12 @@ for acct in ${FOUNDRY_ACCTS[@]+"${FOUNDRY_ACCTS[@]}"}; do
   done
 done
 
-# Safety net: purge any soft-deleted AIServices account that still references
-# this lab (in case the account was already hard-deleted from the RG but the
-# soft-deleted record — and its SAL — lingers).
-echo "Checking for any lingering soft-deleted Foundry accounts to purge..."
-az cognitiveservices account list-deleted \
-  --query "[?contains(name, 'foundry')].{name:name, location:location, rg:resourceGroup}" -o tsv 2>/dev/null \
-  | while read -r dname dloc drg; do
-      [[ -z "$dname" ]] && continue
-      echo "  purging soft-deleted '$dname' ($dloc)..."
-      az cognitiveservices account purge -g "$drg" -n "$dname" -l "$dloc" -o none 2>/dev/null || true
-    done
+# Recover a previous interrupted teardown using only this group's deleted accounts.
+deleted="$(az cognitiveservices account list-deleted --query '[].[id,location,name]' -o tsv)"
+while IFS=$'\t' read -r id loc name; do
+  [[ -n "$id" && "${id%/*}" == */resourceGroups/"$RG"/deletedAccounts ]] || continue
+  az cognitiveservices account purge -g "$RG" -l "$loc" -n "$name" -o none
+done <<< "$deleted"
 
 # ---- 3) NOW delete the resource group (VNet, firewall, PEs, data, etc.) ----
 echo "Deleting resource group '$RG' (the SAL is released, so the spoke VNet can go)..."

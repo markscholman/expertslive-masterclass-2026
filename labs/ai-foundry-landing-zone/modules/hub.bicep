@@ -29,6 +29,9 @@ param adminUsername string
 param adminSshPublicKey string
 param vmSize string
 
+var cloudInitWithAgent = replace(loadTextContent('../cloud-init.yaml'), '__AGENT_SCRIPT_B64__', loadFileAsBase64('../scripts/run-agent.py'))
+var cloudInit = replace(cloudInitWithAgent, '__DNS_SCRIPT_B64__', loadFileAsBase64('../scripts/check-private-dns.sh'))
+
 // ---- Hub VNet with the three required subnets ----------------------------
 resource hubVnet 'Microsoft.Network/virtualNetworks@2023-11-01' = {
   name: hubVnetName
@@ -207,12 +210,13 @@ resource jumpNic 'Microsoft.Network/networkInterfaces@2023-11-01' = {
 resource jumpVm 'Microsoft.Compute/virtualMachines@2023-09-01' = {
   name: 'vm-jump'
   location: location
+  identity: { type: 'SystemAssigned' }
   properties: {
     hardwareProfile: { vmSize: vmSize }
     osProfile: {
       computerName: 'vm-jump'
       adminUsername: adminUsername
-      customData: loadFileAsBase64('../cloud-init.yaml')
+      customData: base64(cloudInit)
       linuxConfiguration: {
         disablePasswordAuthentication: true
         ssh: {
@@ -248,3 +252,4 @@ output firewallPrivateIp string = firewall.properties.ipConfigurations[0].proper
 output bastionName       string = bastion.name
 output jumpVmName        string = jumpVm.name
 output jumpVmResourceId  string = jumpVm.id
+output jumpPrincipalId string = jumpVm.identity.principalId

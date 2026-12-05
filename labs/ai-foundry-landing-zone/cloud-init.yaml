@@ -16,30 +16,18 @@ packages:
   - python3-pip
 
 write_files:
-  # Readable copy of the DNS reveal so attendees can re-run it on stage.
+  - path: /usr/local/bin/run-agent.py
+    permissions: '0755'
+    encoding: b64
+    content: __AGENT_SCRIPT_B64__
   - path: /usr/local/bin/check-private-dns.sh
     permissions: '0755'
-    content: |
-      #!/usr/bin/env bash
-      # Usage: check-private-dns.sh <foundry-cognitive-fqdn> <foundry-openai-fqdn> <search-fqdn> <blob-fqdn> <cosmos-fqdn>
-      # From INSIDE the VNet every name should resolve to a 192.168.1.x private IP.
-      set -u
-      for fqdn in "$@"; do
-        echo "=============================================================="
-        echo "nslookup $fqdn"
-        nslookup "$fqdn" || true
-      done
-      echo "=============================================================="
-      echo "Expected: every name resolves to a PRIVATE 192.168.1.x address."
-      echo "If a name NXDOMAINs or returns a public IP, its private endpoint or"
-      echo "DNS zone link is missing — that is the lab's 'missing PE' failure mode."
+    encoding: b64
+    content: __DNS_SCRIPT_B64__
 
 runcmd:
   # Azure CLI (Microsoft's install script).
   - curl -sL https://aka.ms/InstallAzureCLIDeb | bash
   # Python venv with the Foundry/agents SDK for the end-to-end agent run.
-  # VERIFY-IN-TEST: package names track the Foundry SDK rename cadence; confirm
-  # 'azure-ai-projects' / 'azure-ai-agents' against current docs at deploy time.
   - python3 -m venv /opt/agentvenv
-  - /opt/agentvenv/bin/pip install --upgrade pip
-  - /opt/agentvenv/bin/pip install azure-identity azure-ai-projects azure-ai-agents || true
+  - /opt/agentvenv/bin/pip install azure-identity 'azure-ai-agents~=1.1.0'

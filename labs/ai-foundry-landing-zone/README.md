@@ -136,14 +136,14 @@ These are baked into the Bicep and are the heart of the lab. All from the
 | **Workload spoke** | `vnet-spoke` — the application team's network: delegated agent subnet + PE subnet, peered to the hub, default route forced to the platform firewall. |
 | **Azure Policy: deny public access** | Modelled in-template by setting `publicNetworkAccess: 'Disabled'` and `networkAcls.defaultAction: 'Deny'` on Foundry, Storage, Search, and Cosmos. In a real LZ this is enforced by an **`Audit`/`Deny` policy** (e.g. *Cognitive Services accounts should disable public network access*) so drift is caught. |
 | **Naming & tagging** | Consistent `vnet-hub`/`vnet-spoke`/`pe-*`/`snet-*` names + a per-deployment `suffix` for globally-unique resources. Add your org's tagging policy on top. |
-| **RBAC** | Builder needs **Azure AI Account Owner** (subscription scope) + **Role Based Access Administrator** (or Owner) to assign roles on the BYO data. Each agent author needs **Azure AI User** on the project (`agents/*/read`, `agents/*/action`, `agents/*/delete`). |
+| **RBAC** | Builder needs **Foundry Account Owner** (subscription scope) + **Role Based Access Administrator** (or Owner) to assign roles on the BYO data. Each agent author needs **Foundry User** on the project (`agents/*/read`, `agents/*/action`, `agents/*/delete`). |
 
 ---
 
 ## Prerequisites
 
 - **Azure CLI (`az`)** logged in (`az login`) to a subscription you can deploy into,
-  with **Azure AI Account Owner** at subscription scope **and** rights to assign
+  with **Foundry Account Owner** at subscription scope **and** rights to assign
   roles on the BYO data resources (**Role Based Access Administrator** or **Owner**;
   key permission `Microsoft.Authorization/roleAssignments/write`).
 - An **SSH key pair** for the jump VM. If `~/.ssh/id_rsa.pub` is absent the deploy
@@ -222,15 +222,14 @@ Then deploy:
 
 The script checks prereqs, registers the required resource providers, runs the
 region pre-flight, generates an SSH key if absent, deploys the landing zone, then
-prints the exact next commands (the Bastion SSH line, the five FQDNs to look up, and
+prints the exact next commands (the Bastion connection instructions, the six FQDNs to look up, and
 the agent run). Deploy is the slow part — Firewall, Bastion, and the capability host
 take ~15–25 min.
 
 ### Region pre-flight
 
 `deploy.sh` / `deploy.ps1` run a capacity pre-flight **before** submitting the
-Bicep. Azure regional capacity for `gpt-4o` Standard SKU and AI Search "standard"
-varies day-to-day; without this probe you can waste 20 minutes on a doomed deploy.
+Bicep. The probe checks the requested model and version in the GlobalStandard catalog and compares the requested capacity with unused GlobalStandard model quota. It also checks for an available AI Search Standard service slot. Capacity can change after the probe.
 The probe walks an ordered fallback list and uses the **first region that passes**:
 
 ```
@@ -307,62 +306,51 @@ The deploy output prints a ready-to-paste block. Work through these beats —
 
 ### 1. Get inside the VNet via Bastion
 
-The jump box has **no public IP** — the only way in is Azure Bastion. The deploy
-output prints the exact line (run it from your laptop):
-
-```bash
-az network bastion ssh \
-  --name <bastion> --resource-group <rg> \
-  --target-resource-id $(az vm show -g <rg> -n <jump-vm> --query id -o tsv) \
-  --auth-type ssh-key --username azureuser --ssh-key ~/.ssh/id_rsa
-```
-
-**Observe:** you land a shell *inside* the hub VNet (peered to the spoke). No public
-IP was ever exposed. Everything from here on runs on the jump box, inside the VNet.
+In the Azure portal open the jump VM, choose **Connect → Bastion**, select SSH private
+key authentication and supply the admin username and the private key matching the
+public key used at deployment. The default Basic Bastion supports this browser session.
+Native CLI SSH needs a Standard or Premium Bastion with native client support enabled.
+[Azure Bastion SSH connection methods](https://learn.microsoft.com/azure/bastion/bastion-connect-vm-ssh-linux)
 
 ### 2. Prove private DNS — inside vs. outside
 
 `scripts/check-private-dns.sh` is a **bash script that runs on the jump box** (cloud-init
-also drops a copy onto the VM). Pass it the five FQDNs from the deploy output:
+also drops a copy onto the VM). Pass it the six FQDNs from the deploy output:
 
 ```bash
 # on the jump box, inside the VNet
 check-private-dns.sh \
-  <cognitive-fqdn> <openai-fqdn> <search-fqdn> <blob-fqdn> <cosmos-fqdn>
+  <account>.services.ai.azure.com <cognitive-fqdn> <openai-fqdn> <search-fqdn> <blob-fqdn> <cosmos-fqdn>
 ```
 
-**Observe:** inside the VNet every name resolves to a **private `192.168.1.x`**
-address — the private endpoints in `snet-pe`, wired by the private DNS zones. Run the
-**same** lookups from your laptop (outside) and they **NXDOMAIN** or return a public
-name that goes nowhere reachable (public access is Disabled, and the private
-A-records only live in zones linked to the hub/spoke). That gap — private inside,
-nothing outside — *is* the landing zone.
+The jump VM should return private addresses in `192.168.1.0/24`. Compare with the
+same names from your laptop. Public DNS can still return a public IP when public
+network access is disabled. Compare connection results separately.
 
-### 3. The missing-PE failure, then the fix
+### 3. Remove and restore the Cosmos private endpoint
 
-This is the heart of the lesson: **private endpoints are not auto-created for BYO
-resources.** Manufacture the gotcha by deleting one PE (the Cosmos one is the most
-instructive):
+First complete the agent run in step 4 and record a successful reply. From your
+workstation, capture the private endpoint module parameters. Use the group name
+from your deployment. These Bash commands assume the current directory is this lab.
 
 ```bash
-az network private-endpoint delete -g <rg> -n pe-cosmos-sql
+RG=rg-ai-foundry-lz-lab
+params_file=$(mktemp)
+az deployment group show -g "$RG" -n privateEndpoints --query properties.parameters -o json > "$params_file"
+az network private-endpoint delete -g "$RG" -n pe-cosmos-sql
 ```
 
-Now load the **Agents** page in the Foundry project, or run an agent. It **hangs /
-times out** — the docs' *"Timeout of 60000ms exceeded"* symptom — because the project
-can't reach Cosmos DB to manage threads. DNS for `*.documents.azure.com` may still
-resolve (the zone is there) but there's no PE behind it, and because `0.0.0.0/0` is
-routed to the firewall with no public route out, the call is blackholed rather than
-failing fast.
-
-**The fix:** re-deploy (idempotent) or recreate just that PE + its DNS zone group:
+Repeat the Cosmos lookup and agent run from the jump VM. Record the DNS answer and
+the status or timeout. In the Sweden Central rehearsal, the jump VM resolved Cosmos to a public IP and agent creation returned `cosmos_customer_managed_downstream_error`. Cached DNS and existing service connections can affect an immediate retry. Restore the endpoint and its DNS zone group even if the agent run
+fails in a different way than expected.
 
 ```bash
-./deploy.sh    # idempotent — recreates pe-cosmos-sql and its A-record
+az deployment group create -g "$RG" -n restore-private-endpoints \
+  -f modules/privateendpoints.bicep -p "@$params_file" -o none
+rm "$params_file"
 ```
 
-The dependency now resolves to a `192.168.1.x` address (step 2) and the call
-completes.
+Repeat the DNS check and agent run after restoration.
 
 ### 4. Run an agent end to end, from inside the VNet
 
@@ -372,30 +360,26 @@ argument; auth uses `DefaultAzureCredential`:
 
 ```bash
 # on the jump box, inside the VNet
-/opt/agentvenv/bin/python run-agent.py \
+/opt/agentvenv/bin/python /usr/local/bin/run-agent.py \
   "https://<foundry-account>.services.ai.azure.com/api/projects/<project>"
 ```
 
 (`deploy.sh` prints the account/project names; confirm the exact project endpoint in
 the Foundry portal — Project > Overview — since the path format moves with the SDK.)
 
-**Observe:** the script prints `created agent: ...`, a `run status: ...`, the
-assistant's reply, then `done — and every byte of this ran inside your VNet.` The
-Foundry data-plane call resolved over a **private endpoint**, threads were stored in
-your **BYO Cosmos DB**, and the model's outbound traffic exited via the **firewall
-allow-list**. Run the same script from your laptop and it fails — no public path, no
-private DNS.
+The jump VM uses its system-assigned identity with Foundry User access to this project.
+For a model override, append the deployment name as the second argument. Record the
+run status and assistant reply. Inspect DNS, routes and firewall logs separately for
+network-path evidence.
 
 ### 5. Inspect egress on the firewall
 
-Open the Azure Firewall logs (or its Policy analytics). The only traffic leaving is
-the **allow-listed** Entra ID / Container Apps FQDNs on 443.
-
-**Observe:** the firewall sees the **hostname (SNI/FQDN) but not the payload** — the
-application rule matches on FQDN only, **with no TLS inspection** (no self-signed
-cert injected). That's the exfiltration story for AI: the agent can only talk to what
-you allow, you can audit every FQDN it asked for, and you never had to decrypt a
-thing to enforce it.
+Inspect the firewall policy's network and application rules and the agent subnet's
+default route. The template creates no diagnostic destination. To observe actual
+traffic, first send Azure Firewall application and network rule logs to a Log Analytics
+workspace, generate traffic, then inspect the records. The network rule matches
+destination service tags. The HTTPS application rule matches hostnames without TLS
+inspection. A configured rule alone does not establish that an agent call hit it.
 
 ---
 
@@ -446,11 +430,12 @@ outputs `deploy.sh` reads.
 
 | File | What it builds |
 |---|---|
-| `main.bicep` | Orchestrator — wires the six modules + bidirectional hub/spoke peering + outputs (account, project, jump VM, firewall private IP, the five FQDNs). |
+| `main.bicep` | Orchestrator — wires the infrastructure modules + bidirectional hub/spoke peering + outputs (account, project, jump VM, firewall private IP, the six FQDNs). |
 | `modules/hub.bicep` | Hub VNet, Azure Firewall + Policy (egress allowlist, **no TLS inspection** — SNI/FQDN match only), Bastion, jump VM. |
 | `modules/spoke.bicep` | Spoke VNet: agent subnet **delegated to `Microsoft.App/environments`** + PE subnet; route table forcing `0.0.0.0/0` to the hub firewall. |
 | `modules/data.bicep` | BYO Storage + AI Search + Cosmos DB, all **public access Disabled**, identity-only. |
 | `modules/foundry.bicep` | Foundry account (AIServices) + project + gpt-4o + connections + capability host + **network injection**. **Version-sensitive — `VERIFY-IN-TEST`.** |
+| `modules/agent-host.bicep` | Configures the project capability host and its Cosmos runtime access after private endpoints exist. |
 | `modules/privatedns.bicep` | The six `privatelink.*` zones, linked to **both** hub and spoke. |
 | `modules/privateendpoints.bicep` | Explicit PEs for Foundry/Search/Storage/Cosmos (**not auto-created**) + DNS zone groups. |
 | `cloud-init.yaml` | Bootstraps the jump VM: dnsutils, Azure CLI, a Python venv at `/opt/agentvenv` with the agents SDK; drops `check-private-dns.sh` / `run-agent.py`. |
@@ -518,12 +503,14 @@ the RG. A plain `az group delete` will not release the SAL.
 
 ## Sources
 
+- [Microsoft Foundry private Standard Agent Bicep sample](https://github.com/microsoft-foundry/foundry-samples/tree/main/infrastructure/infrastructure-setup-bicep/15-private-network-standard-agent-setup) documents the platform-created account host, the project connections and the roles for its managed identity.
+
 This lab is built on **Microsoft Learn (verified Apr 2026)**:
 
 - Microsoft Learn — [Set up private networking for Foundry Agent Service](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/virtual-networks) — subnet delegation, BYO requirement, the DNS-zone table, PE-not-auto-created note, no-TLS-inspection caveat, region colocation, purge-before-VNet teardown.
 - Microsoft Learn — [Baseline Microsoft Foundry landing-zone reference architecture](https://learn.microsoft.com/en-us/azure/architecture/ai-ml/architecture/baseline-microsoft-foundry-landing-zone) — the WAF/CAF framing.
 - Microsoft Learn — [Integrate Azure Container Apps with Azure Firewall (Application rules)](https://learn.microsoft.com/en-us/azure/container-apps/use-azure-firewall) — the egress FQDN allowlist.
-- Microsoft Learn — [Foundry RBAC](https://learn.microsoft.com/en-us/azure/foundry/concepts/rbac-foundry) — Azure AI Account Owner / Azure AI User roles.
+- Microsoft Learn — [Foundry RBAC](https://learn.microsoft.com/en-us/azure/foundry/concepts/rbac-foundry) — Foundry Account Owner / Foundry User roles.
 - Microsoft Learn — [Foundry hosted-agent quickstart](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-hosted-agent) — the end-to-end agent run.
 - See also the sibling [Private Endpoint latency lab](../private-endpoint-latency/README.md) — the PE illusion reveal and how AzFW app rules act as a proxy.
 

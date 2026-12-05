@@ -64,14 +64,14 @@ foreach ($acct in $foundryAccts) {
   }
 }
 
-# Safety net: purge any lingering soft-deleted AIServices account referencing this lab.
-Write-Host "Checking for any lingering soft-deleted Foundry accounts to purge..."
-$deleted = @(& az cognitiveservices account list-deleted --query "[?contains(name, 'foundry')].{name:name, location:location, rg:resourceGroup}" -o tsv 2>$null | Where-Object { $_ })
+# Recover a previous interrupted teardown using only this group's deleted accounts.
+$deleted = & az cognitiveservices account list-deleted --query '[].[id,location,name]' -o tsv
+if ($LASTEXITCODE -ne 0) { throw 'Could not list deleted accounts.' }
 foreach ($row in $deleted) {
-  $p = $row -split "`t"
-  if (-not $p[0]) { continue }
-  Write-Host "  purging soft-deleted '$($p[0])' ($($p[1]))..."
-  & az cognitiveservices account purge -g $p[2] -n $p[0] -l $p[1] -o none 2>$null
+  $id, $loc, $name = $row -split "`t"
+  if ($id -notlike "*/resourceGroups/$Rg/deletedAccounts/$name") { continue }
+  & az cognitiveservices account purge -g $Rg -l $loc -n $name -o none
+  if ($LASTEXITCODE -ne 0) { throw "Purge failed for $name in $Rg" }
 }
 
 # ---- 3) NOW delete the resource group (VNet, firewall, PEs, data, etc.) ----
